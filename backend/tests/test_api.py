@@ -1,0 +1,257 @@
+from datetime import date, timedelta
+
+import pytest
+from rest_framework.test import APIClient
+
+from apps.accounts.models import User
+from apps.accounts.rbac import MATRIX, ROLES
+from apps.core.models import AuditLog
+from apps.lcm.models import Contract, Receivable, Unit
+
+
+def contract_payload(t, units):
+    return {"tenant_id": t.tenant_id, "units": [{"unit_id": units[0].unit_id, "rent_area": 168}],
+            "sign_date": "2025-02-18", "effective_date": "2025-02-25", "delivery_date": "2025-02-26",
+            "free_start": "2025-02-26", "free_end": "2025-02-28", "rent_start": "2025-03-01",
+            "end_date": "2028-02-28", "price_day": "2.5", "escalation_rate": "0.05", "pay_terms": "押三付三",
+            "deposit_months": 3}
+
+
+# ── 认证 ──
+def test_login_lock_after_5_failures(client_for):
+    client_for("招商", "zhao")
+    c = APIClient()
+    for _ in range(4):
+        assert c.post("/api/v1/auth/login", {"username": "zhao", "password": "bad"}, format="json").status_code == 401
+    r = c.post("/api/v1/auth/login", {"username": "zhao", "password": "bad"}, format="json")
+    assert r.status_code == 423 and r.data["code"] == "LOCKED"
+    # 锁定后，即使口令正确也不能登录
+    assert c.post("/api/v1/auth/login", {"username": "zhao", "password": "Passw0rd1"}, format="json").status_code == 423
+    assert AuditLog.objects.filter(action="锁定").exists()
+
+
+def test_logout_revokes_token(client_for):
+    c = client_for("财务")
+    assert c.get("/api/v1/auth/me").status_code == 200
+    assert c.post("/api/v1/auth/logout").status_code == 204
+    assert c.get("/api/v1/auth/me").status_code == 401
+
+
+def test_password_policy(client_for):
+    c = client_for("财务")
+    assert c.post("/api/v1/auth/password", {"old_password": "Passw0rd1", "new_password": "short"}, format="json").status_code == 400
+    assert c.post("/api/v1/auth/password", {"old_password": "Passw0rd1", "new_password": "Newpass123"}, format="json").status_code == 204
+
+
+def test_healthz_is_public(client):
+    assert client.get("/api/v1/healthz").status_code == 200
+
+
+# ── RBAC ──
+def test_matrix_has_16_perms_and_5_roles():
+    assert len(MATRIX) == 16 and len(ROLES) == 5
+    assert all(len(v[1]) == 5 for v in MATRIX.values())
+
+
+def test_zhaoshang_cannot_touch_finance_403_and_audited(client_for):
+    c = client_for("招商")  # 招商对 receivable.manage = none
+    r = c.get("/api/v1/receivables")
+    assert r.status_code == 403 and r.data["code"] == "FORBIDDEN"
+    assert AuditLog.objects.filter(action="越权拒绝", result="被拒").exists()
+
+
+def test_read_only_role_cannot_write(client_for, seed_units):
+    c = client_for("决策人")
+    units, t = seed_units
+    assert c.get("/api/v1/contracts").status_code == 200
+    assert c.post("/api/v1/contracts", contract_payload(t, units), format="json").status_code == 403
+    # 报价试算只读权限即可
+    r = c.post("/api/v1/quotes/calc", {"area": 500, "list_price": "2.5", "rent_start": "2025-03-01",
+                                        "end_date": "2028-02-28", "escalation": "0.05"}, format="json")
+    assert r.status_code == 200 and r.data["monthly_rent"] == 38020.83
+
+
+def test_only_admin_can_approve_and_manage_roles(client_for):
+    z = client_for("招商")
+    assert z.post("/api/v1/approvals", {"ref_type": "change", "ref_id": "x", "action": "approve"}, format="json").status_code == 403
+    assert z.put("/api/v1/admin/roles/1/permissions", {"items": [], "reason": "x"}, format="json").status_code == 403
+
+
+def test_mp_token_cannot_call_web_api(client_for, seed_units):
+    c = client_for("财务", client="mp")
+    assert c.get("/api/v1/mp/home").status_code == 200
+    assert c.get("/api/v1/receivables").status_code == 403  # mp 令牌不得访问管理端接口
+    assert c.post("/api/v1/reminders/read-all").status_code == 204  # 两个标记写接口之一
+
+
+def test_mp_contracts_hide_ner_and_concession(client_for, seed_units):
+    admin = client_for("系统管理员", "adm")
+    mp = client_for("财务", client="mp")
+    units, t = seed_units
+    r = admin.post("/api/v1/contracts", contract_payload(t, units), format="json")
+    assert r.status_code == 201
+    lst = mp.get("/api/v1/mp/contracts").data["items"][0]
+    assert "ner" not in lst and "concession_rate" not in lst
+
+
+# ── 合同生命周期 ──
+def make_leasing(admin, t, units):
+    r = admin.post("/api/v1/contracts", contract_payload(t, units), format="json")
+    assert r.status_code == 201, r.content
+    no = r.data["contract_no"]
+    assert admin.post(f"/api/v1/contracts/{no}/transitions", {"to": "pending_sign"}, format="json").status_code == 200
+    # 无签署版扫描件不得进入 signed
+    assert admin.post(f"/api/v1/contracts/{no}/transitions", {"to": "signed"}, format="json").status_code == 409
+    from io import BytesIO
+
+    from django.core.files.uploadedfile import SimpleUploadedFile
+
+    f = SimpleUploadedFile("main.pdf", b"%PDF-1.4 test", content_type="application/pdf")
+    up = admin.post(f"/api/v1/contracts/{no}/documents", {"file": f, "signed_flag": "true", "doc_type": "主合同"}, format="multipart")
+    assert up.status_code == 201 and len(up.data["sha256"]) == 64
+    for to in ("signed", "leasing"):
+        assert admin.post(f"/api/v1/contracts/{no}/transitions", {"to": to}, format="json").status_code == 200
+    return no
+
+
+def test_contract_lifecycle_and_plan(client_for, seed_units):
+    admin = client_for("系统管理员", "adm")
+    units, t = seed_units
+    no = make_leasing(admin, t, units)
+    assert Unit.objects.get(unit_id=units[0].unit_id).unit_status == "在租"
+    plan = admin.post(f"/api/v1/contracts/{no}/payment-plan")
+    assert plan.status_code == 201
+    assert len(plan.data["items"]) == 12
+    assert plan.data["items"][0]["period_from"] == "2025-03-01"
+    # 非法直通
+    assert admin.post(f"/api/v1/contracts/{no}/transitions", {"to": "terminated"}, format="json").status_code == 409
+
+
+def test_date_chain_validation(client_for, seed_units):
+    admin = client_for("系统管理员", "adm")
+    units, t = seed_units
+    p = contract_payload(t, units)
+    p["rent_start"] = "2025-03-05"  # ≠ 免租结束次日
+    r = admin.post("/api/v1/contracts", p, format="json")
+    assert r.status_code == 422 and any(d["field"] == "rent_start" for d in r.data["details"])
+
+
+def test_blacklist_and_kyc_block_contract(client_for, seed_units):
+    admin = client_for("系统管理员", "adm")
+    units, t = seed_units
+    t.blacklist_flag = True
+    t.save()
+    assert admin.post("/api/v1/contracts", contract_payload(t, units), format="json").status_code == 409
+
+
+def test_idempotent_create(client_for, seed_units):
+    admin = client_for("系统管理员", "adm")
+    units, t = seed_units
+    h = {"HTTP_IDEMPOTENCY_KEY": "k-1"}
+    a = admin.post("/api/v1/contracts", contract_payload(t, units), format="json", **h)
+    b = admin.post("/api/v1/contracts", contract_payload(t, units), format="json", **h)
+    assert a.status_code == b.status_code == 201
+    assert a.data["contract_no"] == b.data["contract_no"] and Contract.objects.count() == 1
+
+
+# ── 收款 ──
+def test_write_off_rules(client_for, seed_units):
+    admin = client_for("系统管理员", "adm")
+    fin = client_for("财务", "fin")
+    units, t = seed_units
+    no = make_leasing(admin, t, units)
+    admin.post(f"/api/v1/contracts/{no}/payment-plan")
+    bill = Receivable.objects.filter(void=False).order_by("seq").first()
+    amt = float(bill.amount)
+    # 超额阻断
+    assert fin.post(f"/api/v1/receivables/{bill.bill_no}/write-off", {"amount": amt + 1}, format="json").status_code == 422
+    # 部分核销
+    r = fin.post(f"/api/v1/receivables/{bill.bill_no}/write-off", {"amount": 100}, format="json")
+    assert r.status_code == 200 and r.data["bill_status"] in ("partial", "overdue")
+    assert r.data["outstanding"] == pytest.approx(amt - 100)
+    # 已核销后不可整体重新生成计划
+    assert admin.post(f"/api/v1/contracts/{no}/payment-plan").status_code == 409
+    # 导出留痕
+    assert fin.get("/api/v1/exports/ledger").status_code == 200
+    assert AuditLog.objects.filter(action="导出").exists()
+
+
+# ── 退租 ──
+def test_exit_flow_gates(client_for, seed_units):
+    admin = client_for("系统管理员", "adm")
+    zs = client_for("招商", "zs")
+    units, t = seed_units
+    no = make_leasing(admin, t, units)
+    e = zs.post("/api/v1/exits", {"contract_id": no, "reason": "early", "planned_exit_date": "2026-12-31"}, format="json")
+    assert e.status_code == 201
+    eno = e.data["no"]
+    assert Contract.objects.get(contract_no=no).lc == "vacating"
+    assert Unit.objects.get(unit_id=units[0].unit_id).unit_status == "退租中"
+    # 不可直接流转到 terminated
+    assert admin.post(f"/api/v1/contracts/{no}/transitions", {"to": "terminated"}, format="json").status_code == 409
+    # 八步不可跳过
+    assert zs.post(f"/api/v1/exits/{eno}/steps/3/complete").status_code == 409
+    # 未全部完成不得完结
+    assert zs.post(f"/api/v1/exits/{eno}/close").status_code == 409
+    for s in range(1, 6):
+        assert zs.post(f"/api/v1/exits/{eno}/steps/{s}/complete").status_code == 200
+    # 押金未结算不能做第 6 步
+    assert zs.post(f"/api/v1/exits/{eno}/steps/6/complete").status_code == 409
+    assert zs.post(f"/api/v1/exits/{eno}/deposit-settlement", {"acceptance_date": "2026-12-31", "deduct_items": []}, format="json").status_code == 200
+    for s in (6, 7, 8):
+        assert zs.post(f"/api/v1/exits/{eno}/steps/{s}/complete").status_code == 200
+    assert zs.post(f"/api/v1/exits/{eno}/close").status_code == 200
+    assert Contract.objects.get(contract_no=no).lc == "terminated"
+    assert Unit.objects.get(unit_id=units[0].unit_id).unit_status == "空置"  # 完结确认后才释放
+
+
+def test_cancel_exit_restores_state(client_for, seed_units):
+    admin = client_for("系统管理员", "adm")
+    units, t = seed_units
+    no = make_leasing(admin, t, units)
+    e = admin.post("/api/v1/exits", {"contract_id": no, "reason": "early", "planned_exit_date": "2026-12-31"}, format="json")
+    assert admin.post(f"/api/v1/exits/{e.data['no']}/cancel", {}, format="json").status_code == 422  # 须填原因
+    assert admin.post(f"/api/v1/exits/{e.data['no']}/cancel", {"reason": "客户续租"}, format="json").status_code == 200
+    assert Contract.objects.get(contract_no=no).lc == "leasing"
+
+
+# ── 佣金 ──
+def test_commission_one_per_fee_and_reverse(client_for, seed_units):
+    from apps.lcm.models import Agent
+
+    admin = client_for("系统管理员", "adm")
+    units, t = seed_units
+    ag = Agent.objects.create(agent_id="A-2026-01", agent="XX代理")
+    p = contract_payload(t, units)
+    p["agent_id"] = ag.agent_id
+    no = admin.post("/api/v1/contracts", p, format="json").data["contract_no"]
+    r = admin.post("/api/v1/commissions", {"contract_id": no, "fee_type": "中介费"}, format="json")
+    assert r.status_code == 201 and r.data["status"] == "待确认"
+    assert admin.post("/api/v1/commissions", {"contract_id": no, "fee_type": "中介费"}, format="json").status_code == 409  # 一单一费
+    sn = r.data["settle_no"]
+    assert admin.post(f"/api/v1/commissions/{sn}/settle", {"amount": 1}, format="json").status_code == 409  # 须先确认
+    assert admin.post(f"/api/v1/commissions/{sn}/confirm").status_code == 200
+
+
+# ── 审计 ──
+def test_audit_log_is_append_only(client_for):
+    client_for("财务")
+    a = AuditLog.objects.first()
+    with pytest.raises(PermissionError):
+        a.delete()
+    a.note = "x"
+    with pytest.raises(PermissionError):
+        a.save()
+
+
+def test_reminder_scan_dedup(client_for, seed_units):
+    from apps.lcm.views import run_scan
+
+    admin = client_for("系统管理员", "adm")
+    units, t = seed_units
+    no = make_leasing(admin, t, units)
+    c = Contract.objects.get(contract_no=no)
+    today = c.end_date - timedelta(days=90)
+    n1 = run_scan(today)
+    assert n1 >= 1
+    assert run_scan(today) == 0  # 同规则/对象/日期不重复

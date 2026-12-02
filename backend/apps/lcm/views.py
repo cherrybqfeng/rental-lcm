@@ -1,0 +1,960 @@
+from datetime import date, timedelta
+from decimal import Decimal
+
+from django.db import IntegrityError, transaction
+from django.db.models import Q
+from django.utils import timezone
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.core import docstore
+from apps.core.audit import audit
+from apps.core.errors import ApiError, Conflict, Illegal, Invalid
+from domain import commission_engine as ce
+from domain import reminder_engine as rem
+from domain import settlement_engine as se
+from domain import state_machine as sm
+from domain.money import D, q2
+from domain.plan_engine import generate_plan, plan_total
+from domain.rent_engine import Concession, calc_quote
+
+from .models import (AgencyFeeRule, Agent, Change, Commission, Contract, ContractUnit, Document, Exit, Receipt,
+                     Receivable, Reminder, ReminderRule, Tenant, TenantContact, Unit)
+from .services import (contract_detail, contract_item, d, get_contract, idempotent, n, next_no, paginate,
+                       receivable_item)
+
+
+def _date(v, field):
+    try:
+        return date.fromisoformat(v) if v else None
+    except ValueError:
+        raise Invalid(f"{field} 日期格式须为 YYYY-MM-DD")
+
+
+def _concessions(items):
+    out = []
+    for c in items or []:
+        out.append(Concession(kind=c.get("kind", ""), months=int(c.get("months", 0) or 0),
+                              per_sqm=D(str(c.get("per_sqm", 0) or 0)), pct=D(str(c.get("pct", 0) or 0))))
+    return out
+
+
+# ───────────────────────── 合同 ─────────────────────────
+class ContractsView(APIView):
+    perm_map = {"GET": "contract.view", "POST": "contract.create"}
+
+    def get(self, request):
+        q = request.query_params
+        qs = Contract.objects.select_related("tenant", "agent").order_by("-id")
+        if q.get("status"):
+            qs = qs.filter(lc=q["status"])
+        if q.get("keyword"):
+            qs = qs.filter(Q(contract_no__icontains=q["keyword"]) | Q(tenant__name__icontains=q["keyword"]))
+        if q.get("expiring_within_days"):
+            lim = timezone.localdate() + timedelta(days=int(q["expiring_within_days"]))
+            qs = qs.filter(end_date__lte=lim, lc__in=["leasing", "amended"])
+        resp = paginate(request, qs, contract_item)
+        resp["summary"] = {"total": qs.count(), "area": n(sum((c.area for c in qs), D(0)))}
+        return Response(resp)
+
+    @idempotent
+    @transaction.atomic
+    def post(self, request):
+        b = request.data
+        tenant = Tenant.objects.filter(tenant_id=b.get("tenant_id")).first()
+        if not tenant:
+            raise Invalid("客户不存在")
+        if tenant.blacklist_flag:
+            raise Conflict("黑名单客户不得新建合同")
+        if tenant.kyc_status in ("未查", "拒绝"):
+            raise Conflict("客户准入未通过，不得新建合同")
+        units_in = b.get("units") or []
+        if not units_in:
+            raise Invalid("至少选择一个房号")
+        rent_start, end = _date(b.get("rent_start"), "rent_start"), _date(b.get("end_date"), "end_date")
+        sign = _date(b.get("sign_date"), "sign_date")
+        if not (rent_start and end and sign):
+            raise Invalid("rent_start / end_date / sign_date 必填")
+        free_end = _date(b.get("free_end"), "free_end")
+        free_start = _date(b.get("free_start"), "free_start")
+        # 日期链校验：签约≤生效≤交付；起租日=免租结束次日；到期日>起租日
+        eff, deliv = _date(b.get("effective_date"), "effective_date"), _date(b.get("delivery_date"), "delivery_date")
+        errs = []
+        if eff and sign > eff:
+            errs.append({"field": "effective_date", "reason": "签约日须不晚于生效日"})
+        if eff and deliv and eff > deliv:
+            errs.append({"field": "delivery_date", "reason": "生效日须不晚于交付日"})
+        if free_end and rent_start != free_end + timedelta(days=1):
+            errs.append({"field": "rent_start", "reason": "起租日须 = 免租结束次日"})
+        if end <= rent_start:
+            errs.append({"field": "end_date", "reason": "到期日须晚于起租日"})
+        if errs:
+            raise Invalid("日期链校验未通过", errs)
+        # 房号：无在租冲突
+        unit_rows, area = [], D(0)
+        for u in units_in:
+            unit = Unit.objects.select_for_update().filter(unit_id=u["unit_id"], is_deleted=False).first()
+            if not unit:
+                raise Invalid(f"房号不存在：{u['unit_id']}")
+            if unit.unit_status in ("退租中", "在租"):
+                raise Conflict(f"房号 {unit.unit_id} 当前为「{unit.unit_status}」，不可签约", "CONFLICT")
+            a = D(str(u["rent_area"]))
+            area += a
+            unit_rows.append((unit, a))
+        agent = Agent.objects.filter(agent_id=b["agent_id"]).first() if b.get("agent_id") else None
+        price = D(str(b.get("price_day") or 0))
+        if not price and b.get("monthly_rent"):
+            price = D(str(b["monthly_rent"])) * 12 / 365 / area
+        esc = D(str(b.get("escalation_rate") or 0))
+        concessions = b.get("rent_concessions") or []
+        quote = calc_quote(area, price, free_start or rent_start, end, esc, concessions=_concessions(concessions))
+        deposit_months = D(str(b.get("deposit_months", 3)))
+        if not 0 <= deposit_months <= 6:
+            raise Invalid("deposit_months 范围 0–6")
+        c = Contract.objects.create(
+            contract_no=next_no(Contract, "contract_no", ""), tenant=tenant, agent=agent, area=area,
+            sign_date=sign, effective_date=eff, delivery_date=deliv, free_start=free_start, free_end=free_end,
+            fit_out_from=_date(b.get("fit_out_from"), "fit_out_from"), fit_out_to=_date(b.get("fit_out_to"), "fit_out_to"),
+            acceptance_date=_date(b.get("acceptance_date"), "acceptance_date"),
+            rent_start=rent_start, end_date=end, price_day=price, monthly_rent=quote.monthly_rent,
+            escalation_rate=esc, deposit_months=deposit_months, deposit_amount=q2(quote.monthly_rent * deposit_months),
+            pay_terms=b.get("pay_terms", "押三付三"), rent_concessions=concessions, ner=quote.ner,
+            concession_rate=quote.concession_rate, created_by=request.user.name, lc="draft",
+            rent_free_mode=b.get("rent_free_mode", ""), rent_free_clawback=b.get("rent_free_clawback", ""),
+            account_tail=b.get("account_tail", ""))
+        for unit, a in unit_rows:
+            ContractUnit.objects.create(contract=c, unit=unit, rent_area=a, is_primary=not c.units.exists(),
+                                        start_date=rent_start)
+        audit(request, "新建", "contract", c.contract_no, before_after={"lc": [None, "draft"]})
+        body = contract_detail(c)
+        body["warn"] = quote.warn
+        return Response(body, status=201)
+
+
+class ContractDetailView(APIView):
+    perm_map = {"GET": "contract.view", "PATCH": "contract.create"}
+
+    def get(self, request, cid):
+        return Response(contract_detail(get_contract(cid)))
+
+    @transaction.atomic
+    def patch(self, request, cid):
+        c = get_contract(cid)
+        if c.lc not in ("draft", "pending_sign"):
+            raise Conflict("仅草稿 / 待签约状态可直接编辑；其余须走变更单")
+        before = {}
+        for f in ("remark", "pay_terms"):
+            if f in request.data:
+                before[f] = [getattr(c, f), request.data[f]]
+                setattr(c, f, request.data[f])
+        c.save()
+        audit(request, "修改", "contract", c.contract_no, before_after=before)
+        return Response(contract_detail(c))
+
+
+class TransitionView(APIView):
+    perm_map = {"POST": "contract.create"}
+
+    @transaction.atomic
+    def post(self, request, cid):
+        c = Contract.objects.select_for_update().get(pk=get_contract(cid).pk)
+        to, note = request.data.get("to"), request.data.get("note", "")
+        if to in ("vacating", "terminated"):
+            raise Illegal("退租请通过退租单八步流程发起/完结，不可直接流转")
+        try:
+            sm.check(c.lc, to, c.prev_lc)
+        except sm.IllegalTransition as e:
+            raise Illegal(str(e))
+        if to == "signed" and not c.documents.filter(signed_flag=True).exists():
+            raise Conflict("主合同签署版缺失，不得进入 signed")
+        before = c.lc
+        c.lc = to
+        if to == "leasing":
+            for cu in c.units.select_related("unit"):
+                cu.unit.unit_status = "在租"
+                cu.unit.save(update_fields=["unit_status"])
+        c.save()
+        audit(request, "修改", "contract", c.contract_no, before_after={"lc": [before, to]}, note=note)
+        return Response(contract_detail(c))
+
+
+class PaymentPlanView(APIView):
+    perm_map = {"GET": "contract.view", "POST": "plan.edit_unreconciled"}
+
+    def get(self, request, cid):
+        c = get_contract(cid)
+        rows = c.receivables.filter(void=False).order_by("seq")
+        return Response({"items": [receivable_item(r) for r in rows], "total": n(sum((r.amount for r in rows), D(0)))})
+
+    @transaction.atomic
+    def post(self, request, cid):
+        c = get_contract(cid)
+        if c.receivables.filter(received__gt=0, void=False).exists():
+            raise Conflict("已有核销记录，不可整体重新生成；请逐期编辑未核销期次")
+        c.receivables.filter(void=False).update(void=True)  # 旧计划作废不删
+        periods = generate_plan(c.area, c.price_day, c.rent_start, c.end_date, c.pay_terms,
+                                c.escalation_rate, c.escalation_cap, c.escalation_base)
+        total = plan_total(periods)
+        if total <= 0:
+            raise Invalid("收款计划合计须 > 0")
+        for p in periods:
+            Receivable.objects.create(
+                bill_no=f"BL-{p['period_from']:%Y%m}-{c.id:04d}{p['seq']:02d}", contract=c, seq=p["seq"],
+                period_from=p["period_from"], period_to=p["period_to"], due_date=p["due_date"],
+                amount=p["amount"], tax_point=c.tax_point, account_tail=c.account_tail)
+        c.plan_total = total
+        c.save(update_fields=["plan_total"])
+        audit(request, "新建", "contract", c.contract_no, note=f"生成收款计划 {len(periods)} 期，合计 {total}")
+        return Response({"items": [receivable_item(r) for r in c.receivables.filter(void=False).order_by("seq")],
+                         "total": n(total)}, status=201)
+
+
+class ContractUnitsView(APIView):
+    perm_map = {"GET": "contract.view"}
+
+    def get(self, request, cid):
+        c = get_contract(cid)
+        return Response({"items": [{"unit_id": u.unit.unit_id, "rent_area": n(u.rent_area), "is_primary": u.is_primary,
+                                    "start_date": d(u.start_date), "end_date": d(u.end_date),
+                                    "split_from": u.split_from, "unit_status": u.unit.unit_status}
+                                   for u in c.units.select_related("unit")]})
+
+
+class ChangesView(APIView):
+    perm_map = {"GET": "contract.view"}
+
+    def get(self, request, cid):
+        c = get_contract(cid)
+        return Response({"items": [{"no": x.no, "type": x.type, "status": x.status, "before_after": x.before_after,
+                                    "effective_at": d(x.effective_at), "approved_by": x.approved_by,
+                                    "doc_ref": x.doc_ref} for x in c.changes.all()]})
+
+
+class QuoteCalcView(APIView):
+    perm_map = {"POST": "contract.quote"}
+    read_only_methods = ("POST",)  # 试算无副作用，只读权限即可
+
+    def post(self, request):
+        b = request.data
+        for f in ("area", "list_price", "rent_start", "end_date"):
+            if b.get(f) in (None, ""):
+                raise Invalid(f"缺少必填字段 {f}")
+        r = calc_quote(b["area"], b["list_price"], _date(b["rent_start"], "rent_start"), _date(b["end_date"], "end_date"),
+                       D(str(b.get("escalation") or 0)), concessions=_concessions(b.get("concessions")))
+        return Response({"list_price": n(r.list_price), "monthly_rent": n(r.monthly_rent),
+                         "total_receivable": n(r.total_receivable), "total_concession": n(r.total_concession),
+                         "ner": n(r.ner), "concession_rate": n(r.concession_rate), "warn": r.warn,
+                         "yearly": [{**y, "daily": n(y["daily"]), "gross": n(y["gross"])} for y in r.yearly]})
+
+
+# ───────────────────────── 收款 ─────────────────────────
+class ReceivablesView(APIView):
+    perm_map = {"GET": "receivable.manage"}
+
+    def get(self, request):
+        q = request.query_params
+        qs = Receivable.objects.select_related("contract__tenant").filter(void=False).order_by("due_date")
+        if q.get("year"):
+            qs = qs.filter(due_date__year=int(q["year"]))
+        if q.get("cat"):
+            qs = qs.filter(cat=q["cat"])
+        if q.get("keyword"):
+            qs = qs.filter(Q(contract__contract_no__icontains=q["keyword"]) | Q(contract__tenant__name__icontains=q["keyword"]))
+        rows = list(qs)
+        resp = paginate(request, rows, receivable_item)
+        items = [receivable_item(r) for r in rows]
+        resp["totals"] = {"receivable": n(sum((r.amount for r in rows), D(0))),
+                          "received": n(sum((r.received for r in rows), D(0))),
+                          "outstanding": n(sum((r.amount - r.received for r in rows), D(0)))}
+        resp["aging"] = {lv: sum(1 for i in items if i["dunning_level"] == lv and i["outstanding"] > 0) for lv in ("M0", "M1", "M2", "M3")}
+        return Response(resp)
+
+
+class WriteOffView(APIView):
+    perm_map = {"POST": "receivable.manage"}
+
+    @idempotent
+    @transaction.atomic
+    def post(self, request, bill_no):
+        r = Receivable.objects.select_for_update().filter(bill_no=bill_no, void=False).first()
+        if not r:
+            raise ApiError("NOT_FOUND", "账单不存在", 404)
+        try:
+            amt = q2(request.data.get("amount"))
+        except Exception:
+            raise Invalid("amount 须为数字")
+        if amt <= 0:
+            raise Invalid("核销金额须 > 0")
+        if amt > r.amount - r.received:
+            raise Invalid("核销金额超过未收余额", [{"field": "amount", "reason": "超额阻断"}])
+        paid = _date(request.data.get("paid_date"), "paid_date") or timezone.localdate()
+        before = n(r.received)
+        r.received += amt
+        r.paid_date = paid
+        r.save(update_fields=["received", "paid_date"])
+        Receipt.objects.create(receivable=r, amount=amt, paid_date=paid, remark=request.data.get("remark", ""),
+                               voucher_no=request.data.get("voucher_no", ""), operator=request.user.name)
+        audit(request, "修改", "bill", r.bill_no, before_after={"received": [before, n(r.received)]},
+              note=request.data.get("remark", ""))
+        return Response(receivable_item(r))
+
+
+# ───────────────────────── 客户 / 房源 ─────────────────────────
+def tenant_item(t, full=False):
+    return {"tenant_id": t.tenant_id, "name": t.name, "tenant_base": t.tenant_base, "tenant_type": t.tenant_type,
+            "contact": t.contact, "phone": (t.phone[:3] + "****" + t.phone[-4:]) if t.phone and not full and len(t.phone) >= 7 else t.phone,
+            "credit_code": (t.credit_code[:5] + "*" * 9 + t.credit_code[-4:]) if t.credit_code and len(t.credit_code) >= 9 else t.credit_code,
+            "id_type": t.id_type, "id_no": t.id_no_masked, "legal_rep": t.legal_rep, "industry": t.industry,
+            "credit_level": t.credit_level, "kyc_status": t.kyc_status, "blacklist_flag": t.blacklist_flag,
+            "source_channel": t.source_channel, "first_sign_date": d(t.first_sign_date)}
+
+
+class TenantsView(APIView):
+    perm_map = {"GET": "contract.view", "POST": "contract.create"}
+
+    def get(self, request):
+        qs = Tenant.objects.all().order_by("id")
+        q = request.query_params
+        if q.get("keyword"):
+            qs = qs.filter(name__icontains=q["keyword"])
+        if q.get("credit_level"):
+            qs = qs.filter(credit_level=q["credit_level"])
+        return Response(paginate(request, qs, tenant_item))
+
+    @transaction.atomic
+    def post(self, request):
+        b = request.data
+        if not b.get("name") or not b.get("tenant_type"):
+            raise Invalid("name 与 tenant_type 必填")
+        if b["tenant_type"] == "公司" and not b.get("credit_code"):
+            raise Invalid("公司客户须填写统一社会信用代码")
+        idno = b.get("id_no", "")
+        if b["tenant_type"] == "个人" and not idno:
+            raise Invalid("个人客户须填写证件号码")
+        t = Tenant.objects.create(
+            tenant_id=f"T-{Tenant.objects.count() + 1:05d}", name=b["name"], tenant_base=b["name"],
+            tenant_type=b["tenant_type"], contact=b.get("contact", ""), phone=b.get("phone", ""),
+            email=b.get("email", ""), credit_code=b.get("credit_code", ""), id_type=b.get("id_type", ""),
+            id_no_masked=("*" * max(len(idno) - 4, 0) + idno[-4:]) if idno else "",  # 证件号只存脱敏值
+            legal_rep=b.get("legal_rep", ""), industry=b.get("industry", ""), credit_level=b.get("credit_level", "B"),
+            kyc_status=b.get("kyc_status", "未查"), blacklist_flag=bool(b.get("blacklist_flag", False)),
+            source_channel=b.get("source_channel", ""))
+        audit(request, "新建", "tenant", t.tenant_id)
+        return Response(tenant_item(t), status=201)
+
+
+class TenantDetailView(APIView):
+    perm_map = {"GET": "contract.view"}
+
+    def get(self, request, tid):
+        t = Tenant.objects.filter(tenant_id=tid).first()
+        if not t:
+            raise ApiError("NOT_FOUND", "客户不存在", 404)
+        body = tenant_item(t)
+        body["contracts_count"] = t.contract_set.count()
+        body["contacts"] = [{"name": c.name, "role": c.role, "phone": c.phone[:3] + "****" + c.phone[-4:], "is_default": c.is_default}
+                            for c in t.contacts.filter(is_valid=True)]
+        return Response(body)
+
+
+class UnitsView(APIView):
+    perm_map = {"GET": "unit.manage"}
+
+    def get(self, request):
+        qs = Unit.objects.filter(is_deleted=False).order_by("floor_num", "room")
+        if request.query_params.get("unit_status"):
+            qs = qs.filter(unit_status=request.query_params["unit_status"])
+        return Response([{"unit_id": u.unit_id, "block": u.block, "room": u.room, "floor_num": u.floor_num,
+                          "rent_area": n(u.rent_area), "unit_status": u.unit_status, "split_of": u.split_of} for u in qs])
+
+
+class UnitSplitView(APIView):
+    perm_map = {"POST": "unit.manage"}
+
+    @transaction.atomic
+    def post(self, request, unit_id):
+        u = Unit.objects.select_for_update().filter(unit_id=unit_id, is_deleted=False).first()
+        if not u:
+            raise ApiError("NOT_FOUND", "房源不存在", 404)
+        if u.unit_status != "空置":
+            raise Conflict("在租 / 退租中的房间禁止拆分")
+        parts = request.data.get("parts") or []
+        if len(parts) < 2:
+            raise Invalid("至少拆为 2 间")
+        if sum(D(str(p["rent_area"])) for p in parts) != u.rent_area:
+            raise Invalid("子房间面积合计须等于父房间面积")
+        u.is_deleted = True  # 墓碑，不物理删除
+        u.save(update_fields=["is_deleted"])
+        kids = []
+        for p in parts:
+            k = Unit.objects.create(unit_id=f"{unit_id.rsplit('|', 1)[0]}|{p['room']}",
+                                    building=u.building, block=u.block, room=p["room"], floor_num=u.floor_num,
+                                    rent_area=D(str(p["rent_area"])), split_of=unit_id)
+            kids.append(k.unit_id)
+        audit(request, "修改", "unit", unit_id, before_after={"split_into": kids})
+        return Response({"parent": unit_id, "children": kids}, status=201)
+
+
+# ───────────────────────── 佣金 ─────────────────────────
+def _agent_item(a):
+    return {"agent_id": a.agent_id, "agent": a.agent, "agent_type": a.agent_type,
+            "agent_svc_days": {"first": a.svc_first, "renew": a.svc_renew}, "settle_cycle": a.settle_cycle,
+            "is_exclusive": a.is_exclusive, "protection_days": a.protection_days}
+
+
+def _comm_item(c):
+    return {"settle_no": c.settle_no, "agent_id": c.agent.agent_id if c.agent else None, "contract_id": c.contract.contract_no,
+            "fee_type": c.fee_type, "basis_type": c.basis_type, "basis": n(c.basis), "months": n(c.months),
+            "days": c.days, "amount": n(c.amount), "paid": n(c.paid), "outstanding": n(c.amount - c.paid),
+            "status": c.status, "first_sign": c.first_sign, "reverse_ref": c.reverse_ref or None}
+
+
+class AgentsView(APIView):
+    perm_map = {"GET": "receivable.manage", "POST": "receivable.manage"}
+
+    def get(self, request):
+        return Response([_agent_item(a) for a in Agent.objects.all()])
+
+    @transaction.atomic
+    def post(self, request):
+        b = request.data
+        if not b.get("agent") or not b.get("agent_type"):
+            raise Invalid("agent 与 agent_type 必填")
+        svc = b.get("agent_svc_days", {})
+        a = Agent.objects.create(agent_id=next_no(Agent, "agent_id", "A-"), agent=b["agent"], agent_type=b["agent_type"],
+                                 svc_first=svc.get("first", 45), svc_renew=svc.get("renew", 20),
+                                 settle_cycle=b.get("settle_cycle", "季结"), is_exclusive=b.get("is_exclusive", False),
+                                 protection_days=b.get("protection_days", 180))
+        audit(request, "新建", "agent", a.agent_id)
+        return Response(_agent_item(a), status=201)
+
+
+class AgencyFeeRulesView(APIView):
+    perm_map = {"GET": "receivable.manage", "POST": "admin.manage"}
+
+    def get(self, request):
+        return Response([{"version_no": r.version_no, "months": n(r.months), "renew_pct": n(r.renew_pct),
+                          "gap_days": r.gap_days, "effective_from": d(r.effective_from), "effective_to": d(r.effective_to)}
+                         for r in AgencyFeeRule.objects.order_by("version_no")])
+
+    @transaction.atomic
+    def post(self, request):
+        b = request.data
+        ef = _date(b.get("effective_from"), "effective_from")
+        if not ef or b.get("months") is None:
+            raise Invalid("effective_from 与 months 必填")
+        cur = AgencyFeeRule.objects.filter(effective_to__isnull=True).first()
+        if cur and ef <= cur.effective_from:
+            raise Conflict("新版本生效日须晚于当前生效版本（区间重叠）")
+        if cur:  # 回填旧版失效日；历史单不追溯
+            cur.effective_to = ef - timedelta(days=1)
+            cur.save(update_fields=["effective_to"])
+        v = AgencyFeeRule.objects.create(version_no=(cur.version_no + 1 if cur else 1), months=D(str(b["months"])),
+                                         renew_pct=D(str(b.get("renew_pct", 50))), gap_days=b.get("gap_days", 90),
+                                         effective_from=ef, created_by=request.user.name)
+        audit(request, "新建", "agency_fee_rule", v.version_no, before_after={"months": float(v.months)})
+        return Response({"version_no": v.version_no}, status=201)
+
+
+class CommissionsView(APIView):
+    perm_map = {"GET": "receivable.manage", "POST": "receivable.manage"}
+
+    def get(self, request):
+        qs = Commission.objects.select_related("agent", "contract").order_by("-id")
+        for f in ("status", "fee_type"):
+            if request.query_params.get(f):
+                qs = qs.filter(**{f: request.query_params[f]})
+        return Response(paginate(request, qs, _comm_item))
+
+    @transaction.atomic
+    def post(self, request):
+        b = request.data
+        c = get_contract(b.get("contract_id"))
+        fee = b.get("fee_type")
+        if fee not in ("中介费", "招商服务费"):
+            raise Invalid("fee_type 须为 中介费 / 招商服务费")
+        if not c.agent:
+            raise Invalid("直客不计佣")
+        if Commission.objects.filter(contract=c, fee_type=fee, reverse_ref="").exists():
+            raise Conflict("该合同该费用已计提（一单一费）")
+        prev = Contract.objects.filter(tenant=c.tenant, end_date__lt=c.rent_start).exclude(pk=c.pk).order_by("-end_date").first()
+        try:
+            first = ce.is_first_sign(prev.end_date if prev else None, c.rent_start, confirm=b.get("first_sign_confirm"))
+        except ce.NeedManualConfirm as e:
+            raise Conflict(str(e), "NEED_MANUAL_CONFIRM")
+        rule = AgencyFeeRule.objects.filter(effective_to__isnull=True).first()
+        r = ce.AgencyRule(rule.months, rule.renew_pct / 100, rule.gap_days) if rule else ce.AgencyRule()
+        if fee == "中介费":
+            x = ce.agency_fee(c.monthly_rent, r, first, b.get("months"))
+        else:
+            days = b.get("days") or (c.agent.svc_first if first else c.agent.svc_renew)
+            x = ce.service_fee(c.ner or 0, c.area, int(days))
+        cm = Commission.objects.create(
+            settle_no=f"CS{timezone.now().year}{Commission.objects.count() + 1:05d}", agent=c.agent, contract=c,
+            fee_type=fee, basis_type=x["basis_type"], basis=x["basis"], months=x.get("months"), days=x.get("days"),
+            amount=x["amount"], first_sign=first)
+        audit(request, "新建", "commission", cm.settle_no, before_after={"amount": n(cm.amount)})
+        return Response(_comm_item(cm), status=201)
+
+
+class CommissionActionView(APIView):
+    perm_map = {"POST": "receivable.manage"}
+
+    @transaction.atomic
+    def post(self, request, settle_no, action):
+        cm = Commission.objects.select_for_update().filter(settle_no=settle_no).first()
+        if not cm:
+            raise ApiError("NOT_FOUND", "计提单不存在", 404)
+        b = request.data
+        if action == "confirm":
+            if cm.status != "待确认":
+                raise Illegal("仅待确认状态可确认")
+            cm.status = "待结算"
+        elif action == "settle":
+            if cm.status not in ("待结算", "部分"):
+                raise Illegal("须先人工确认计提")
+            amt = q2(b.get("amount"))
+            if amt <= 0 or cm.paid + amt > cm.amount:
+                raise Invalid("结算金额非法或超过应付")
+            cm.paid += amt
+            cm.status = "结清" if cm.paid == cm.amount else "部分"
+            cm.settle_date, cm.voucher = timezone.localdate(), b.get("voucher", "")
+        elif action == "reverse":
+            exit_ = Exit.objects.filter(no=b.get("exit_id")).first()
+            if not exit_:
+                raise Invalid("exit_id 无效")
+            total = max((exit_.contract.end_date.year - exit_.contract.rent_start.year) * 12 +
+                        exit_.contract.end_date.month - exit_.contract.rent_start.month + 1, 1)
+            neg = ce.reverse(cm.amount, int(b.get("unfulfilled_months", 0)), total)  # 红字冲回，原单不删
+            Commission.objects.create(settle_no=cm.settle_no + "-R", agent=cm.agent, contract=cm.contract,
+                                      fee_type=cm.fee_type, basis_type=cm.basis_type, basis=cm.basis, amount=neg,
+                                      status="待结算", reverse_ref=exit_.no, first_sign=cm.first_sign)
+            audit(request, "新建", "commission", cm.settle_no + "-R", before_after={"amount": n(neg)})
+            return Response({"reversed_amount": n(neg)}, status=201)
+        else:
+            raise ApiError("NOT_FOUND", "未知操作", 404)
+        cm.save()
+        audit(request, "修改", "commission", cm.settle_no, note=action)
+        return Response(_comm_item(cm))
+
+
+# ───────────────────────── 退租 ─────────────────────────
+def _exit_item(e):
+    return {"no": e.no, "contract_id": e.contract.contract_no, "reason": e.reason, "status": e.status, "step": e.step,
+            "done": e.done_steps, "prev_lc": e.prev_lc or None, "planned_exit_date": d(e.planned_exit_date),
+            "actual_exit_date": d(e.actual_exit_date), "settlement": e.settlement, "legal_stage": e.legal_stage or None,
+            "closed_at": e.closed_at.isoformat() if e.closed_at else None, "steps": se.EXIT_STEPS}
+
+
+class ExitsView(APIView):
+    perm_map = {"GET": "exit.manage", "POST": "exit.manage"}
+
+    def get(self, request):
+        qs = Exit.objects.select_related("contract").order_by("-id")
+        for f in ("status", "reason"):
+            if request.query_params.get(f):
+                qs = qs.filter(**{f: request.query_params[f]})
+        return Response(paginate(request, qs, _exit_item))
+
+    @transaction.atomic
+    def post(self, request):
+        b = request.data
+        c = Contract.objects.select_for_update().get(pk=get_contract(b.get("contract_id")).pk)
+        reason = b.get("reason")
+        if reason not in ("expiry", "early", "breach"):
+            raise Invalid("reason 须为 expiry / early / breach")
+        need = {"expiry": "expired", "early": "leasing", "breach": "leasing"}[reason]
+        if c.lc != need:
+            raise Illegal(f"{reason} 退租须由 {need} 状态发起，当前为 {c.lc}")
+        if c.exits.filter(status="active").exists():
+            raise Conflict("该合同已有进行中的退租单")
+        e = Exit.objects.create(no=next_no(Exit, "no", "TZ-"), contract=c, reason=reason, prev_lc=c.lc,
+                                planned_exit_date=_date(b.get("planned_exit_date"), "planned_exit_date"),
+                                apply_date=timezone.localdate(), done_steps=[], step=1)
+        c.prev_lc, c.lc = c.lc, "vacating"
+        c.save(update_fields=["prev_lc", "lc"])
+        for cu in c.units.select_related("unit"):  # 退租中：房源仍占用，禁止预订/拆分
+            cu.unit.unit_status = "退租中"
+            cu.unit.save(update_fields=["unit_status"])
+        audit(request, "新建", "exit", e.no, before_after={"lc": [c.prev_lc, "vacating"]})
+        return Response(_exit_item(e), status=201)
+
+
+def _exit(no):
+    e = Exit.objects.select_related("contract").select_for_update().filter(no=no).first()
+    if not e:
+        raise ApiError("NOT_FOUND", "退租单不存在", 404)
+    return e
+
+
+class ExitDetailView(APIView):
+    perm_map = {"GET": "exit.manage"}
+
+    def get(self, request, no):
+        e = Exit.objects.select_related("contract").filter(no=no).first()
+        if not e:
+            raise ApiError("NOT_FOUND", "退租单不存在", 404)
+        return Response(_exit_item(e))
+
+
+class ExitStepView(APIView):
+    perm_map = {"POST": "exit.manage"}
+
+    @transaction.atomic
+    def post(self, request, no, step):
+        e = _exit(no)
+        if e.status != "active":
+            raise Illegal("退租单已结束")
+        if not 1 <= step <= 8:
+            raise Invalid("step 须为 1–8")
+        if step in e.done_steps:
+            raise Conflict("该步已完成（已完成步骤只读，回退须审批）")
+        if step != len(e.done_steps) + 1:
+            raise Illegal(f"八步不可跳过：当前应办理第 {len(e.done_steps) + 1} 步")
+        if step == 6 and not e.deposit_settled:
+            raise Conflict("押金未结算，不得进入押金处理完成")
+        if step == 6 and e.litigation:
+            raise Conflict("涉诉期间押金处置冻结")
+        e.done_steps = e.done_steps + [step]
+        e.step = min(step + 1, 8)
+        e.save()
+        audit(request, "修改", "exit", e.no, before_after={"step_done": step}, note=request.data.get("note", ""))
+        return Response(_exit_item(e))
+
+
+class ExitSettlementView(APIView):
+    perm_map = {"POST": "exit.manage"}
+    read_only_methods = ("POST",)
+
+    def post(self, request, no):
+        e = Exit.objects.select_related("contract").filter(no=no).first()
+        if not e:
+            raise ApiError("NOT_FOUND", "退租单不存在", 404)
+        b, c = request.data, e.contract
+        unpaid = sum((r.amount - r.received for r in c.receivables.filter(void=False, due_date__lte=timezone.localdate())), D(0))
+        penalty = clawback = D(0)
+        if e.reason == "early":
+            penalty = c.monthly_rent * 3  # 提前退租：3 个月租金违约金
+            if c.rent_free_clawback in ("全额追回", "按比例"):
+                clawback = D(str(b.get("clawback", 0)))
+        occ = se.occupation_fee(c.price_day * c.area, int(b.get("overdue_days", 0))) if int(b.get("overdue_days", 0)) else D(0)
+        res = se.settle(deposit=c.deposit_amount, arrears=unpaid, penalty=penalty, clawback=clawback,
+                        occupation_fee=occ, utilities=D(str(b.get("utilities", 0))),
+                        acceptance_date=_date(b.get("acceptance_date"), "acceptance_date"))
+        return Response({k: (n(v) if isinstance(v, Decimal) else v) for k, v in res.items()})
+
+
+class ExitDepositView(APIView):
+    perm_map = {"POST": "exit.manage"}
+
+    @transaction.atomic
+    def post(self, request, no):
+        e = _exit(no)
+        if not request.data.get("acceptance_date"):
+            raise Invalid("acceptance_date 必填")
+        items = request.data.get("deduct_items", [])
+        if any(not i.get("basis") for i in items):
+            raise Invalid("押金扣项须逐项有依据（账单号 / 照片）")
+        e.acceptance_date = _date(request.data["acceptance_date"], "acceptance_date")
+        e.deposit_settled = True
+        e.save()
+        audit(request, "修改", "exit", e.no, note="押金结算")
+        return Response(_exit_item(e))
+
+
+class ExitCloseView(APIView):
+    perm_map = {"POST": "exit.manage"}
+
+    @transaction.atomic
+    def post(self, request, no):
+        e = _exit(no)
+        ok, why = se.can_close(set(e.done_steps), e.deposit_settled)
+        if not ok:
+            raise Conflict(why)
+        c = e.contract
+        try:
+            sm.check(c.lc, "terminated")
+        except sm.IllegalTransition as ex:
+            raise Illegal(str(ex))
+        c.lc, c.vacate_date = "terminated", timezone.localdate()
+        c.save(update_fields=["lc", "vacate_date"])
+        for cu in c.units.select_related("unit"):  # 完结确认后才释放房间（闸门三）
+            cu.unit.unit_status = "空置"
+            cu.unit.save(update_fields=["unit_status"])
+            cu.end_date = timezone.localdate()
+            cu.save(update_fields=["end_date"])
+        e.status, e.closed_at = "done", timezone.now()
+        e.save()
+        audit(request, "修改", "exit", e.no, before_after={"lc": ["vacating", "terminated"]}, note="退租完结，房源释放")
+        return Response(_exit_item(e))
+
+
+class ExitCancelView(APIView):
+    perm_map = {"POST": "exit.manage"}
+
+    @transaction.atomic
+    def post(self, request, no):
+        e = _exit(no)
+        if e.status != "active":
+            raise Illegal("仅进行中的退租单可取消")
+        if not request.data.get("reason"):
+            raise Invalid("取消退租须填写原因")
+        c = e.contract
+        sm.check("vacating", e.prev_lc, e.prev_lc)
+        c.lc, c.prev_lc = e.prev_lc, ""
+        c.save(update_fields=["lc", "prev_lc"])
+        for cu in c.units.select_related("unit"):
+            cu.unit.unit_status = "在租"
+            cu.unit.save(update_fields=["unit_status"])
+        e.status = "cancel"
+        e.save()
+        audit(request, "修改", "exit", e.no, note="取消退租：" + request.data["reason"])
+        return Response(_exit_item(e))
+
+
+# ───────────────────────── 提醒 ─────────────────────────
+def _ensure_rules():
+    if not ReminderRule.objects.exists():
+        for code, (name, lead, ch) in rem.RULES.items():
+            ReminderRule.objects.create(code=code, name=name, lead_days=lead, channels=ch,
+                                        roles=["招商", "财务"] if "OVERDUE" in code or "RENT" in code else ["招商"])
+
+
+class ReminderRulesView(APIView):
+    perm_map = {"GET": "contract.view"}
+
+    def get(self, request):
+        _ensure_rules()
+        return Response([{"code": r.code, "name": r.name, "lead_days": r.lead_days, "channels": r.channels,
+                          "roles": r.roles, "enabled": r.enabled} for r in ReminderRule.objects.order_by("id")])
+
+
+class ReminderRuleEditView(APIView):
+    perm_map = {"PUT": "reminder.rule_manage"}
+
+    @transaction.atomic
+    def put(self, request, code):
+        _ensure_rules()
+        r = ReminderRule.objects.filter(code=code).first()
+        if not r:
+            raise ApiError("NOT_FOUND", "规则不存在", 404)
+        before = {"lead_days": r.lead_days, "channels": r.channels, "enabled": r.enabled}
+        for f in ("lead_days", "channels", "roles", "enabled"):
+            if f in request.data:
+                setattr(r, f, request.data[f])
+        r.save()
+        audit(request, "修改", "reminder_rule", code, before_after=before)  # 规则变更即时生效并留痕
+        return Response({"code": r.code, "lead_days": r.lead_days, "channels": r.channels, "enabled": r.enabled})
+
+
+class RemindersView(APIView):
+    mp_allowed = True
+
+    def get(self, request):
+        qs = Reminder.objects.order_by("-fire_date", "-id")
+        if request.query_params.get("read") in ("true", "false"):
+            qs = qs.filter(read=request.query_params["read"] == "true")
+        resp = paginate(request, qs, lambda x: {"id": x.id, "category": x.category, "title": x.title,
+                                                "ref_type": x.ref_type, "ref_id": x.ref_id, "read": x.read,
+                                                "fire_date": d(x.fire_date)})
+        resp["unread"] = Reminder.objects.filter(read=False).count()
+        return Response(resp)
+
+
+class ReminderReadView(APIView):
+    mp_allowed = True  # 小程序仅有的两个标记写接口之一
+
+    def post(self, request, rid):
+        Reminder.objects.filter(pk=rid).update(read=True)
+        return Response(status=204)
+
+
+class ReminderReadAllView(APIView):
+    mp_allowed = True  # 小程序仅有的两个标记写接口之二
+
+    def post(self, request):
+        Reminder.objects.filter(read=False).update(read=True)
+        return Response(status=204)
+
+
+def run_scan(today=None):
+    """每日 08:00 扫描：命中规则 → 生成消息；同规则/对象/日期已存在则跳过（已读不重复推送）。"""
+    _ensure_rules()
+    today = today or timezone.localdate()
+    created = 0
+    rules = {r.code: r for r in ReminderRule.objects.filter(enabled=True)}
+
+    def emit(code, cat, ref_type, ref_id, title):
+        nonlocal created
+        _, new = Reminder.objects.get_or_create(rule_code=code, ref_type=ref_type, ref_id=ref_id, fire_date=today,
+                                                defaults={"category": cat, "title": title})
+        created += int(new)
+
+    if r := rules.get("CONTRACT_EXPIRY"):
+        for c in Contract.objects.filter(lc__in=["leasing", "amended"]).select_related("tenant"):
+            for n_ in rem.due_today(today, c.end_date, r.lead_days):
+                emit("CONTRACT_EXPIRY", "到期", "contract", c.contract_no, f"{c.tenant.name} 合同 {c.contract_no} 到期 T−{n_}")
+    if r := rules.get("RENT_DUE"):
+        for b in Receivable.objects.filter(void=False).select_related("contract__tenant"):
+            if b.received < b.amount:
+                for n_ in rem.due_today(today, b.due_date, r.lead_days):
+                    emit("RENT_DUE", "应付", "bill", b.bill_no, f"{b.contract.tenant.name} 第{b.seq}期租金应付 T−{n_}")
+    if r := rules.get("OVERDUE"):
+        for b in Receivable.objects.filter(void=False, due_date__lt=today).select_related("contract__tenant"):
+            if b.received < b.amount:
+                od = (today - b.due_date).days - b.grace_days
+                if od in r.lead_days:
+                    emit("OVERDUE", "逾期", "bill", b.bill_no, f"{b.contract.tenant.name} 逾期 {od} 日 → {rem.dunning_level(od)}")
+    return created
+
+
+class ReminderScanView(APIView):
+    perm_map = {"POST": "reminder.rule_manage"}
+
+    def post(self, request):
+        return Response({"created": run_scan()})
+
+
+# ───────────────────────── 文档（Mongo） ─────────────────────────
+class DocumentsView(APIView):
+    perm_map = {"GET": "contract.view", "POST": "contract.create"}
+    MAX = 15 * 1024 * 1024
+
+    def get(self, request, cid):
+        c = get_contract(cid)
+        return Response({"items": [{"doc_id": x.doc_id, "name": x.name, "doc_type": x.doc_type, "version": x.version,
+                                    "signed_flag": x.signed_flag, "size": x.size, "sha256": x.file_hash,
+                                    "upload_at": x.upload_at.strftime("%Y-%m-%d")} for x in c.documents.all()]})
+
+    @transaction.atomic
+    def post(self, request, cid):
+        c = get_contract(cid)
+        f = request.FILES.get("file")
+        if not f:
+            raise Invalid("缺少文件")
+        if f.size > self.MAX:
+            raise Invalid("文件超过 15MB 上限")
+        if f.content_type not in ("application/pdf", "image/png", "image/jpeg"):
+            raise Invalid("仅支持 PDF / PNG / JPG")
+        signed = str(request.data.get("signed_flag", "")).lower() == "true"
+        if signed and c.documents.filter(signed_flag=True).exists():
+            raise Conflict("签署版唯一，不可覆盖")
+        stored = docstore.put(f.read(), f.name, f.content_type)
+        doc = Document.objects.create(
+            doc_id=f"D-{c.contract_no}-{c.documents.count() + 1:02d}", contract=c, name=f.name,
+            doc_type=request.data.get("doc_type", "主合同"), mime=f.content_type, size=stored["size"],
+            signed_flag=signed, file_hash=stored["sha256"], mongo_ref=stored["ref"], upload_by=request.user.name)
+        audit(request, "新建", "document", doc.doc_id, before_after={"sha256": doc.file_hash})
+        return Response({"doc_id": doc.doc_id, "sha256": doc.file_hash}, status=201)
+
+
+# ───────────────────────── 导出 / 小程序 ─────────────────────────
+class LedgerExportView(APIView):
+    perm_map = {"GET": "receivable.manage"}
+    throttle_scope = "export"
+
+    def get(self, request):
+        import io
+
+        import openpyxl
+        from django.http import HttpResponse
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(["账单号", "合同号", "承租人", "起", "止", "应付日", "应收", "已收", "未收"])
+        qs = Receivable.objects.filter(void=False).select_related("contract__tenant")
+        if request.query_params.get("year"):
+            qs = qs.filter(due_date__year=int(request.query_params["year"]))
+        for r in qs:
+            ws.append([r.bill_no, r.contract.contract_no, r.contract.tenant.name, str(r.period_from), str(r.period_to),
+                       str(r.due_date), float(r.amount), float(r.received), float(r.amount - r.received)])
+        audit(request, "导出", "ledger", request.query_params.get("year", "all"), note=f"导出 {qs.count()} 行")
+        buf = io.BytesIO()
+        wb.save(buf)
+        resp = HttpResponse(buf.getvalue(), content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        resp["Content-Disposition"] = 'attachment; filename="ledger.xlsx"'
+        return resp
+
+
+class MpHomeView(APIView):
+    perm_map = {"GET": "contract.view"}
+    mp_allowed = True
+
+    def get(self, request):
+        cs = Contract.objects.filter(lc__in=["leasing", "amended"])
+        month = timezone.localdate().replace(day=1)
+        rec = Receivable.objects.filter(void=False, due_date__gte=month, due_date__lt=(month + timedelta(days=32)).replace(day=1))
+        return Response({
+            "todos": [{"id": r.id, "category": r.category, "title": r.title} for r in Reminder.objects.filter(read=False)[:5]],
+            "summary": {"active_contracts": cs.count(), "leased_area": n(sum((c.area for c in cs), D(0))),
+                        "month_amount": n(sum((r.amount for r in rec), D(0))),
+                        "month_outstanding": n(sum((r.amount - r.received for r in rec), D(0)))}})
+
+
+class MpContractsView(APIView):
+    perm_map = {"GET": "contract.view"}
+    mp_allowed = True
+
+    def get(self, request):
+        qs = Contract.objects.select_related("tenant", "agent").order_by("-id")
+        if request.query_params.get("keyword"):
+            qs = qs.filter(Q(contract_no__icontains=request.query_params["keyword"]) | Q(tenant__name__icontains=request.query_params["keyword"]))
+        # 小程序仅需列表字段；不输出让利率 / NER（商业敏感：优惠明细只对内部角色的 Web 端开放）
+        def m(c):
+            x = contract_item(c)
+            x.pop("ner", None)
+            x.pop("concession_rate", None)
+            return x
+        return Response(paginate(request, qs, m))
+
+
+class MpContractDetailView(APIView):
+    perm_map = {"GET": "contract.view"}
+    mp_allowed = True
+
+    def get(self, request, cid):
+        c = get_contract(cid)
+        item = contract_item(c)
+        item.pop("ner", None)
+        item.pop("concession_rate", None)
+        recs = [{k: v for k, v in receivable_item(r).items() if k in
+                 ("bill_no", "period_from", "period_to", "due_date", "amount", "received", "outstanding", "bill_status", "overdue_days")}
+                for r in c.receivables.filter(void=False).order_by("seq")]
+        return Response({"contract": item, "records": recs})
+
+
+# ───────────────────────── 审批（P1：系统管理员代审批） ─────────────────────────
+class ApprovalsView(APIView):
+    perm_map = {"POST": "approval.execute", "GET": "contract.view"}
+
+    def get(self, request):
+        from apps.core.models import AuditLog
+
+        qs = AuditLog.objects.filter(action="审批")
+        if request.query_params.get("ref_id"):
+            qs = qs.filter(ref_id=request.query_params["ref_id"])
+        return Response(paginate(request, qs, lambda a: {"log_id": a.log_id, "ref_type": a.ref_type, "ref_id": a.ref_id,
+                                                         "action": a.note, "actor": a.actor,
+                                                         "acted_at": a.acted_at.strftime("%Y-%m-%d %H:%M")}))
+
+    @transaction.atomic
+    def post(self, request):
+        b = request.data
+        if b.get("action") not in ("approve", "reject"):
+            raise Invalid("action 须为 approve / reject")
+        if b.get("ref_type") != "change":
+            raise Invalid("当前仅支持对变更单审批")
+        ch = Change.objects.select_for_update().filter(no=b.get("ref_id")).first()
+        if not ch:
+            raise ApiError("NOT_FOUND", "变更单不存在", 404)
+        if ch.created_by == request.user.name:
+            raise ApiError("FORBIDDEN", "申请人不得审批自己的变更", 403)  # 职责分离
+        if b["action"] == "approve":
+            if not ch.doc_ref:
+                raise Conflict("缺补充协议编号，变更不得生效")
+            ch.status, ch.approved_by = "effective", request.user.name
+        else:
+            ch.status = "rejected"
+        ch.save()
+        audit(request, "审批", "change", ch.no, note=b["action"], basis_ref=ch.doc_ref)
+        return Response({"no": ch.no, "status": ch.status})

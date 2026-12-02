@@ -1,0 +1,58 @@
+[
+  {
+    "id": "login",
+    "name": "Login"
+  },
+  {
+    "id": "contracts",
+    "name": "Contracts"
+  },
+  {
+    "id": "detail",
+    "name": "ContractDetail"
+  },
+  {
+    "id": "wizard",
+    "name": "ContractWizard"
+  },
+  {
+    "id": "tenant",
+    "name": "Tenants"
+  },
+  {
+    "id": "ledger",
+    "name": "Ledger"
+  },
+  {
+    "id": "matrix",
+    "name": "Matrix"
+  },
+  {
+    "id": "agent",
+    "name": "Agents"
+  },
+  {
+    "id": "commission",
+    "name": "Commission"
+  },
+  {
+    "id": "exit",
+    "name": "Exit"
+  },
+  {
+    "id": "reminder",
+    "name": "Reminders"
+  },
+  {
+    "id": "roles",
+    "name": "Admin"
+  },
+  {
+    "id": "mp-home",
+    "name": "MpHome"
+  },
+  {
+    "id": "mp-contract",
+    "name": "MpContract"
+  }
+]

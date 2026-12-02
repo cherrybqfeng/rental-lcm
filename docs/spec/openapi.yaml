@@ -1,0 +1,2707 @@
+openapi: 3.0.3
+info:
+  title: 新生丽兰园区写字楼租赁全生命周期管理系统 API
+  description: |
+    Rental-LCM 系统接口规范（P1–P4 本期范围）。
+
+    适用文档：
+    - 《商业需求文档（BRD）》《产品需求文档（PRD）》《项目计划》《架构与设计》。
+    - 数据模型：18 张表（project / building / unit / entity / tax_rate / bank_account /
+      tenant / tenant_contact / contract / contract_unit / contract_account /
+      receivable / agent / commission / change / exit / document / audit_log），
+      字段命名统一 snake_case，完整字段清单见《架构与设计》第 4 章数据字典。
+
+    通用约定：
+    - 所有路径前缀 /api/v1；请求与响应均为 JSON（UTF-8）。
+    - 字段命名 snake_case；跨表引用写「表名.字段名」。
+    - 日期格式 YYYY-MM-DD，时间戳格式 YYYY-MM-DD HH:mm（Asia/Shanghai）。
+    - 金额单位为元，保留 2 位小数；单价类字段（元/㎡/天）保留 4 位小数。
+    - 写接口（POST/PATCH/PUT）支持 Idempotency-Key 请求头，重复提交返回首次结果。
+    - 权限在服务端强制：越权返回 403 并记 audit_log；前端隐藏仅为体验。
+    - 错误响应统一为 Error 模型（code/message/details/request_id）。
+    - 小程序端（/mp/ 前缀）仅暴露查询类接口与两个标记写接口，不暴露业务写操作。
+  version: 1.0.0
+  contact:
+    name: IT 开发（全栈工程师）
+  license:
+    name: 内部资料
+
+servers:
+  - url: http://nas.local:8080/api/v1
+    description: NAS 局域网访问（默认，HTTP）
+  - url: https://nas.example.com/api/v1
+    description: NAS 反向代理 HTTPS（外网访问 / 小程序通信，需口令或 Basic Auth）
+
+tags:
+  - name: auth
+    description: 登录认证与口令
+  - name: contracts
+    description: 合同（台账 / 八态 / 日期链 / 收款计划 / 房号清单）
+  - name: quotes
+    description: 三行制报价与 NER 试算
+  - name: receivables
+    description: 收款计划、收款核销、月度对账
+  - name: tenants
+    description: 客户与联系人
+  - name: units
+    description: 房源、出租矩阵、拆分合并
+  - name: commissions
+    description: 渠道与佣金计提结算
+  - name: exits
+    description: 退租三场景与八步流程
+  - name: reminders
+    description: 提醒规则、消息中心
+  - name: imports
+    description: 存量数据导入向导
+  - name: exports
+    description: 导出（Excel）
+  - name: approvals
+    description: 审批记录（P1：系统管理员代审批）
+  - name: admin
+    description: 用户角色、备份恢复、操作日志
+  - name: mp
+    description: 微信小程序端接口
+  - name: system
+    description: 健康检查
+
+paths:
+  /healthz:
+    get:
+      tags: [system]
+      summary: 健康检查
+      security: []
+      responses:
+        '200':
+          description: 服务正常
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [ok], example: ok }
+                  db: { type: string, enum: [ok, error], example: ok }
+                  version: { type: string, example: 1.0.0 }
+                  time: { type: string, example: '2026-11-20 09:00:00' }
+
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: 账号口令登录
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string, example: caiwu_zhang }
+                password: { type: string, format: password, example: '********' }
+      responses:
+        '200':
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string, example: 'sess_9f3c...' }
+                  expires_at: { type: string, example: '2026-10-22 21:30:00' }
+                  user:
+                    $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '423':
+          description: 登录失败 5 次，账号锁定 15 分钟
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: 退出登录
+      responses:
+        '204': { description: 已退出 }
+
+  /auth/me:
+    get:
+      tags: [auth]
+      summary: 当前登录用户与权限
+      responses:
+        '200':
+          description: 当前用户
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: '#/components/schemas/User' }
+                  permissions:
+                    type: array
+                    items: { type: string }
+                    example: ['contract:view', 'contract:edit', 'receivable:writeoff']
+
+  /auth/password:
+    post:
+      tags: [auth]
+      summary: 修改口令（首次登录强制改密）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [old_password, new_password]
+              properties:
+                old_password: { type: string, format: password }
+                new_password: { type: string, format: password, minLength: 8, description: '至少 8 位，含字母与数字' }
+      responses:
+        '200':
+          description: 修改成功
+        '400':
+          description: 口令强度不足或旧口令错误
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /contracts:
+    get:
+      tags: [contracts]
+      summary: 合同目录（列表 / 筛选 / 搜索 / 分页）
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [draft, pending_sign, signed, leasing, amended, expired, vacating, terminated] }, description: 合同八态 }
+        - { name: building_id, in: query, schema: { type: string }, example: B-03 }
+        - { name: expiring_within_days, in: query, schema: { type: integer, minimum: 0, maximum: 730 }, description: 未来 N 天内到期 }
+        - { name: keyword, in: query, schema: { type: string }, description: 合同号 / 承租人关键词 }
+        - { name: sort, in: query, schema: { type: string, enum: [contract_no, -contract_no, end_date, -end_date, monthly_rent, -monthly_rent] } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 合同列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ContractListItem' }
+                  total: { type: integer, example: 131 }
+                  summary:
+                    type: object
+                    description: 当前筛选口径合计（与台账同源）
+                    properties:
+                      count: { type: integer, example: 131 }
+                      area: { type: number, example: 23930.00 }
+                      monthly_rent: { type: number, example: 256000.00 }
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [contracts]
+      summary: 新建合同（向导提交，八态起点 draft）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ContractCreate' }
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Contract' }
+        '422':
+          description: 日期链 / 佣金 / 让利率校验失败
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /contracts/{contract_id}:
+    parameters:
+      - { name: contract_id, in: path, required: true, schema: { type: string }, description: 合同号（YYYY-NNN）或技术主键, example: '2026-183' }
+    get:
+      tags: [contracts]
+      summary: 合同详情（含八个日期、快照、三口径）
+      responses:
+        '200':
+          description: 合同详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Contract' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [contracts]
+      summary: 编辑合同（仅 draft/pending_sign 可改；其余状态走变更单）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ContractUpdate' }
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Contract' }
+        '409':
+          description: 当前状态不允许直接编辑，请发起变更单
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /contracts/{contract_id}/transitions:
+    parameters:
+      - { name: contract_id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [contracts]
+      summary: 合同八态流转（状态机唯一入口）
+      description: |
+        合法转换：
+        - draft → pending_sign（提交用印）
+        - pending_sign → signed（双方用印完成）
+        - signed → leasing（起租日到达或人工生效）
+        - leasing → vacating（退租三场景发起，prev_lc 记 leasing）
+        - expired → vacating（到期退租发起，prev_lc 记 expired）
+        - vacating → terminated（退租八步完成 + 完结确认）
+        - vacating → prev_lc（取消退租）
+        禁止 leasing / amended / expired 直通 terminated。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to]
+              properties:
+                to: { type: string, enum: [pending_sign, signed, leasing, vacating, terminated] }
+                note: { type: string, maxLength: 300 }
+      responses:
+        '200':
+          description: 流转成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  contract_id: { type: string }
+                  lc: { type: string }
+                  prev_lc: { type: string, nullable: true }
+        '409':
+          description: 非法状态转换（禁直通等）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /contracts/{contract_id}/payment-plan:
+    parameters:
+      - { name: contract_id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [contracts]
+      summary: 收款计划（逐期账单）
+      responses:
+        '200':
+          description: 收款计划
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  contract_id: { type: string }
+                  total_amount: { type: number, example: 712206.00, description: 计划合计 = 合同总额（校验不过不允许保存） }
+                  periods:
+                    type: array
+                    items: { $ref: '#/components/schemas/Receivable' }
+    post:
+      tags: [contracts]
+      summary: 生成 / 重新生成收款计划
+      description: 按租期、递增、免租、押付方式生成逐期应收；首期 period_from = rent_start；合计 = 合同总额校验不过返回 422。
+      responses:
+        '200':
+          description: 生成成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  contract_id: { type: string }
+                  total_amount: { type: number }
+                  period_count: { type: integer, example: 36 }
+        '422':
+          description: 合计校验失败（含差异明细）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /contracts/{contract_id}/units:
+    parameters:
+      - { name: contract_id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [contracts]
+      summary: 房号清单（合同 ↔ 房源）
+      responses:
+        '200':
+          description: 房号清单
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ContractUnit' }
+    put:
+      tags: [contracts]
+      summary: 维护房号清单（扩租新增行，不退租不删行）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [units]
+              properties:
+                units:
+                  type: array
+                  items: { $ref: '#/components/schemas/ContractUnitInput' }
+      responses:
+        '200':
+          description: 保存成功
+        '409':
+          description: 房号在租冲突（已被其他合同占用）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /contracts/{contract_id}/changes:
+    parameters:
+      - { name: contract_id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [contracts]
+      summary: 变更记录（前后对照）
+      responses:
+        '200':
+          description: 变更单列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Change' }
+
+  /quotes/calc:
+    post:
+      tags: [quotes]
+      summary: 三行制报价试算（NER / 让利率实时测算）
+      description: |
+        四步算法：列分期表 → 算全额应收 ΣR → 逐条折让（先免后折）→ 折成单价。
+        NER =（ΣR − Σ让利）÷（面积 × 租赁总天数）；让利不含物业 / 水电 / 车位。
+        让利率 > 8% 返回 warn 标记。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QuoteCalcInput' }
+      responses:
+        '200':
+          description: 测算结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/QuoteCalcResult' }
+
+  /receivables:
+    get:
+      tags: [receivables]
+      summary: 收款台账（全户流水 + 三口径合计 + 账龄）
+      parameters:
+        - { name: year, in: query, schema: { type: integer }, example: 2026 }
+        - { name: cat, in: query, schema: { type: string, enum: [房租, 物业费, 押金, 风口费, 税金, 装修押金, 装修垃圾清运费, 装修恢复保证金, 充电费, 收款] } }
+        - { name: building_id, in: query, schema: { type: string } }
+        - { name: bill_status, in: query, schema: { type: string, enum: [pending, partial, paid, overdue] } }
+        - { name: keyword, in: query, schema: { type: string }, description: 承租人 / 内容 }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 台账流水
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Receivable' }
+                  total: { type: integer, example: 2701 }
+                  totals:
+                    type: object
+                    properties:
+                      amount: { type: number, example: 25756082.30 }
+                      received: { type: number, example: 24860244.85 }
+                      outstanding: { type: number, example: 895837.45 }
+                  aging:
+                    type: object
+                    description: 账龄分层（30 / 60 / 90 / 180 天）
+                    properties:
+                      d30: { type: number }
+                      d60: { type: number }
+                      d90: { type: number }
+                      d180_plus: { type: number }
+
+  /receivables/{bill_no}/write-off:
+    parameters:
+      - { name: bill_no, in: path, required: true, schema: { type: string }, example: BL-202701-0183 }
+    post:
+      tags: [receivables]
+      summary: 收款核销（登记已收，更新 received / outstanding）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount, paid_date]
+              properties:
+                amount: { type: number, exclusiveMinimum: 0, example: 91250.00 }
+                paid_date: { type: string, format: date, example: '2027-01-23' }
+                remark: { type: string, maxLength: 200 }
+      responses:
+        '200':
+          description: 核销成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receivable' }
+        '422':
+          description: 核销金额超过未收余额
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /reconciliations/monthly:
+    get:
+      tags: [receivables]
+      summary: 月度对账（与源表逐分核对）
+      parameters:
+        - { name: month, in: query, required: true, schema: { type: string }, example: '2026-09' }
+      responses:
+        '200':
+          description: 对账结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  month: { type: string, example: '2026-09' }
+                  system_amount: { type: number, example: 25756082.30 }
+                  source_amount: { type: number, example: 25756082.30 }
+                  diff: { type: number, example: 0.00, description: 系统 − 源表；目标连续两个月为 0 }
+                  items:
+                    type: array
+                    description: 差异清单（空 = 逐分一致）
+                    items:
+                      type: object
+                      properties:
+                        tenant: { type: string, example: 晶柏 }
+                        amount: { type: number, example: 60444.00 }
+                        status: { type: string, enum: [待确认, 已确认], example: 待确认 }
+                        note: { type: string }
+
+  /tenants:
+    get:
+      tags: [tenants]
+      summary: 客户列表
+      parameters:
+        - { name: keyword, in: query, schema: { type: string } }
+        - { name: credit_level, in: query, schema: { type: string, enum: [A, B, C] } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 客户列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Tenant' }
+                  total: { type: integer, example: 294 }
+    post:
+      tags: [tenants]
+      summary: 新建客户
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TenantInput' }
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+
+  /tenants/{tenant_id}:
+    parameters:
+      - { name: tenant_id, in: path, required: true, schema: { type: string }, example: T-00183 }
+    get:
+      tags: [tenants]
+      summary: 客户详情（含联系人、合同聚合、三口径）
+      responses:
+        '200':
+          description: 客户详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+    patch:
+      tags: [tenants]
+      summary: 编辑客户
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TenantInput' }
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+
+  /tenants/{tenant_id}/contacts:
+    parameters:
+      - { name: tenant_id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [tenants]
+      summary: 客户联系人列表
+      responses:
+        '200':
+          description: 联系人列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/TenantContact' }
+    post:
+      tags: [tenants]
+      summary: 新增联系人
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TenantContactInput' }
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TenantContact' }
+
+  /units:
+    get:
+      tags: [units]
+      summary: 房源树（项目 — 楼栋 — 楼层 — 房号）
+      parameters:
+        - { name: building_id, in: query, schema: { type: string } }
+        - { name: unit_status, in: query, schema: { type: string, enum: [空置, 锁定, 在租, 退租中, 整备中] } }
+      responses:
+        '200':
+          description: 房源列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Unit' }
+
+  /units/matrix:
+    get:
+      tags: [units]
+      summary: 出租矩阵（楼层 × 房号）
+      parameters:
+        - { name: building_id, in: query, required: true, schema: { type: string }, example: B-03 }
+      responses:
+        '200':
+          description: 矩阵数据
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  building_id: { type: string }
+                  columns: { type: array, items: { type: string }, example: ['01', '02', '03', '04', '05', '06', '07', '08'] }
+                  rows:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        floor: { type: string, example: 12F }
+                        cells:
+                          type: array
+                          items: { $ref: '#/components/schemas/MatrixCell' }
+                  summary:
+                    type: object
+                    properties:
+                      leased_units: { type: integer, example: 128 }
+                      total_units: { type: integer, example: 194 }
+                      leased_area: { type: number, example: 16587.00 }
+                      occupancy: { type: number, example: 0.684 }
+
+  /units/{unit_id}/split:
+    parameters:
+      - { name: unit_id, in: path, required: true, schema: { type: string }, example: '3|A|1003' }
+    post:
+      tags: [units]
+      summary: 房间拆分（在租 / 退租中一律拦截）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [parts]
+              properties:
+                parts:
+                  type: array
+                  minItems: 2
+                  items:
+                    type: object
+                    required: [room, rent_area]
+                    properties:
+                      room: { type: string, example: '2091' }
+                      rent_area: { type: number, example: 32.00 }
+      responses:
+        '200':
+          description: 拆分成功
+        '409':
+          description: 在租 / 退租中房间禁止拆分（提示先完成退租）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /units/merge:
+    post:
+      tags: [units]
+      summary: 房间合并（在租 / 退租中一律拦截）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [unit_ids]
+              properties:
+                unit_ids:
+                  type: array
+                  minItems: 2
+                  items: { type: string }
+                  example: ['3|A|2091', '3|A|2092']
+                room: { type: string, example: '1003' }
+      responses:
+        '200':
+          description: 合并成功
+        '409':
+          description: 存在在租 / 退租中房间，禁止合并
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /agents:
+    get:
+      tags: [commissions]
+      summary: 渠道 / 中介列表
+      responses:
+        '200':
+          description: 渠道列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Agent' }
+    post:
+      tags: [commissions]
+      summary: 新建渠道
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentInput' }
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Agent' }
+
+  /agents/agency-fee-rules:
+    get:
+      tags: [commissions]
+      summary: 全局中介费规则版本列表（唯一有效版本 + 历史版本）
+      description: |
+        中介费为全局唯一有效规则，个别中介可在 /agents/{agent_id}/rules 覆盖。
+        版本列表按 effective_from 倒序；同一时点只允许一条「生效中」。
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [生效中, 待生效, 已失效] } }
+      responses:
+        '200':
+          description: 规则版本列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AgencyFeeRule' }
+    post:
+      tags: [commissions]
+      summary: 新增全局中介费规则版本（仅系统管理员）
+      description: |
+        变更一律「新增版本 + 回填旧版 effective_to」，不改写历史版本；已出佣金单按出单时版本快照兑现，不追溯。
+        合同签署时按签署日所在版本写入 contract.agent_rule_ver。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgencyFeeRuleInput' }
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgencyFeeRule' }
+        '409':
+          description: 生效区间与已有版本重叠
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /agents/{agent_id}/rules:
+    parameters:
+      - { name: agent_id, in: path, required: true, schema: { type: string }, example: A-023 }
+    get:
+      tags: [commissions]
+      summary: 单个中介的规则（中介费继承 / 覆盖 + 招商服务费专属档位）
+      responses:
+        '200':
+          description: 中介规则明细
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRule' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [commissions]
+      summary: 新增该中介规则版本（覆盖中介费或调整招商服务费档位）
+      description: |
+        中介费：source = 继承全局 / 自定义覆盖 / 停用；覆盖须填 agency_fee_basis_ref（补充协议编号）并留痕。
+        招商服务费：按中介维护默认天数、单价系数、天数上限与档位表；超出 max_days 须走「政府园区引进」审批。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentRuleInput' }
+      responses:
+        '201':
+          description: 创建成功（旧版本自动回填 effective_to）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRule' }
+        '422':
+          description: 档位天数超出该中介上限或缺失档位表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /commissions:
+    get:
+      tags: [commissions]
+      summary: 佣金计提 / 结算列表（应计 / 已付双口径）
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [待结算, 部分, 结清, 作废] } }
+        - { name: fee_type, in: query, schema: { type: string, enum: [中介费, 招商服务费] } }
+        - { name: contract_id, in: query, schema: { type: string } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 佣金列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Commission' }
+                  total: { type: integer }
+    post:
+      tags: [commissions]
+      summary: 佣金计提（自动计算 + 首签判定）
+      description: |
+        中介费 = 月租金 × 月数（仅首签；续约 = 首次 50%；距上份合同结束 > 90 天需人工确认）。
+        招商服务费 = 单日签约租金 × 面积 × 天数（默认 45 天）。
+        一单一费、独立出单；计提后进入「待确认」。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contract_id, fee_type]
+              properties:
+                contract_id: { type: string, example: '2026-183' }
+                fee_type: { type: string, enum: [中介费, 招商服务费] }
+                months: { type: number, description: 中介费月数（0.8/1/1.5/2/3，默认 1.5） }
+                days: { type: integer, description: 招商服务费天数（30/45/60/90，默认 45） }
+                first_sign_confirm: { type: boolean, description: 距上份 > 90 天时的人工确认（true = 按首签） }
+      responses:
+        '201':
+          description: 计提成功（待确认）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Commission' }
+        '409':
+          description: 同一合同命中多个计费方案，阻断并提示人工指定
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /commissions/{settle_no}/confirm:
+    parameters:
+      - { name: settle_no, in: path, required: true, schema: { type: string }, example: CS-2026-018 }
+    post:
+      tags: [commissions]
+      summary: 人工确认计提（进入可结算）
+      responses:
+        '200':
+          description: 确认成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Commission' }
+
+  /commissions/{settle_no}/settle:
+    parameters:
+      - { name: settle_no, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [commissions]
+      summary: 佣金结算（登记已付，更新 paid / outstanding）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount, paid_date]
+              properties:
+                amount: { type: number, exclusiveMinimum: 0 }
+                paid_date: { type: string, format: date }
+                voucher: { type: string, description: 付款凭证号 }
+      responses:
+        '200':
+          description: 结算成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Commission' }
+
+  /commissions/{settle_no}/reverse:
+    parameters:
+      - { name: settle_no, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [commissions]
+      summary: 退租冲回（按未履约月数比例，追索期 12 个月）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [exit_id, unfulfilled_months]
+              properties:
+                exit_id: { type: string, example: TZ-2029-006 }
+                unfulfilled_months: { type: number, example: 8 }
+      responses:
+        '200':
+          description: 冲回成功（生成红字单，原单留痕）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Commission' }
+
+  /exits:
+    get:
+      tags: [exits]
+      summary: 退租单列表
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [active, done, cancel] } }
+        - { name: reason, in: query, schema: { type: string, enum: [expiry, early, breach] } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 退租单列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Exit' }
+                  total: { type: integer }
+    post:
+      tags: [exits]
+      summary: 发起退租（三场景）
+      description: 发起即 lc → vacating 且 prev_lc 记原态；进行中变更的合同不可发起。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExitCreate' }
+      responses:
+        '201':
+          description: 发起成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Exit' }
+        '409':
+          description: 合同存在进行中变更，不可发起退租
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /exits/{exit_no}:
+    parameters:
+      - { name: exit_no, in: path, required: true, schema: { type: string }, example: TZ-2029-006 }
+    get:
+      tags: [exits]
+      summary: 退租单详情（八步进度 + 结算 + 待办）
+      responses:
+        '200':
+          description: 退租单详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Exit' }
+
+  /exits/{exit_no}/steps/{step}/complete:
+    parameters:
+      - { name: exit_no, in: path, required: true, schema: { type: string } }
+      - { name: step, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 8 } }
+    post:
+      tags: [exits]
+      summary: 完成退租步骤（不可跳过，可回退）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                attachments:
+                  type: array
+                  items: { type: string }
+                  description: 附件文档编号（验收单 / 影像 / 函件）
+                note: { type: string, maxLength: 300 }
+      responses:
+        '200':
+          description: 步骤完成
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Exit' }
+        '409':
+          description: 前置步骤未完成，不可跳过
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /exits/{exit_no}/settlement:
+    parameters:
+      - { name: exit_no, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [exits]
+      summary: 结算测算（欠费 / 违约金 / 优惠追回 / 占用费）
+      description: 抵扣顺序固化：费用 → 违约金 → 租金 → 损害赔偿；结果与合同约定一致。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                actual_exit_date: { type: string, format: date }
+                overdue_days: { type: integer, minimum: 0 }
+                unfulfilled_months: { type: number, description: 优惠追回比例依据 }
+      responses:
+        '200':
+          description: 结算测算结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Settlement' }
+
+  /exits/{exit_no}/deposit-settlement:
+    parameters:
+      - { name: exit_no, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [exits]
+      summary: 押金结算（抵扣 / 退还倒计时 / 补足）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [acceptance_date]
+              properties:
+                acceptance_date: { type: string, format: date, description: 验收通过日，倒计时起算点 }
+                deduct_items:
+                  type: array
+                  description: 押金扣项（逐项须有依据与照片）
+                  items:
+                    type: object
+                    properties:
+                      item: { type: string, example: 欠费 }
+                      amount: { type: number, example: 12000.00 }
+                      basis: { type: string, example: 账单BL-202709-0042 }
+      responses:
+        '200':
+          description: 押金结算完成
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Settlement' }
+
+  /exits/{exit_no}/close:
+    parameters:
+      - { name: exit_no, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [exits]
+      summary: 退租完结确认（闸门三：房间释放唯一入口）
+      description: 八步齐备后方可完结；完结后合同 lc → terminated，房源转空置 / 整备中；未完结禁止重新投放。
+      responses:
+        '200':
+          description: 完结成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  exit_no: { type: string }
+                  contract_lc: { type: string, example: terminated }
+                  unit_status: { type: string, example: 空置 }
+        '409':
+          description: 八步未齐备，不允许完结
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /exits/{exit_no}/cancel:
+    parameters:
+      - { name: exit_no, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [exits]
+      summary: 取消退租（lc 返回 prev_lc）
+      responses:
+        '200':
+          description: 取消成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  exit_no: { type: string }
+                  contract_lc: { type: string, example: leasing }
+
+  /reminders/rules:
+    get:
+      tags: [reminders]
+      summary: 提醒规则（12 类，含提前量与渠道）
+      responses:
+        '200':
+          description: 规则列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ReminderRule' }
+
+  /reminders/rules/{code}:
+    parameters:
+      - { name: code, in: path, required: true, schema: { type: string }, example: contract_expiry }
+    put:
+      tags: [reminders]
+      summary: 配置提醒规则（仅系统管理员）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                lead_days: { type: array, items: { type: integer }, example: [180, 90, 60, 30] }
+                channels: { type: array, items: { type: string, enum: [站内, 小程序] } }
+                roles: { type: array, items: { type: string } }
+                enabled: { type: boolean }
+      responses:
+        '200':
+          description: 配置成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReminderRule' }
+
+  /reminders:
+    get:
+      tags: [reminders]
+      summary: 消息中心（未读 / 已读 / 全部）
+      parameters:
+        - { name: read, in: query, schema: { type: boolean } }
+        - { name: category, in: query, schema: { type: string, enum: [到期, 免租结束, 递增, 应付, 逾期, 退租, 押金退还, 其他] } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 消息列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Reminder' }
+                  unread: { type: integer, example: 3 }
+                  total: { type: integer }
+
+  /reminders/{reminder_id}/read:
+    parameters:
+      - { name: reminder_id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [reminders]
+      summary: 标记已读（已读不重复推送）
+      responses:
+        '204': { description: 已标记 }
+
+  /reminders/read-all:
+    post:
+      tags: [reminders]
+      summary: 全部已读
+      responses:
+        '204': { description: 已全部标记 }
+
+  /reminders/scan:
+    post:
+      tags: [reminders]
+      summary: 手动扫描一次（每日 08:00 自动执行）
+      responses:
+        '200':
+          description: 扫描完成
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  scanned_at: { type: string, example: '2026-11-20 08:00:05' }
+                  generated: { type: integer, example: 7 }
+                  duration_ms: { type: integer, example: 820 }
+
+  /imports:
+    post:
+      tags: [imports]
+      summary: 上传存量文件（合同目录 / 台账）
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, source]
+              properties:
+                file: { type: string, format: binary }
+                source: { type: string, enum: [contract_catalog, ledger] }
+      responses:
+        '201':
+          description: 上传成功，进入字段映射
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  import_id: { type: string, example: IMP-20261120-001 }
+                  status: { type: string, enum: [uploaded, mapped, validated, executed] }
+
+  /imports/{import_id}:
+    parameters:
+      - { name: import_id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [imports]
+      summary: 导入进度与校验预览（错误 / 警告分级）
+      responses:
+        '200':
+          description: 校验结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ImportValidation' }
+
+  /imports/{import_id}/mapping:
+    parameters:
+      - { name: import_id, in: path, required: true, schema: { type: string } }
+    put:
+      tags: [imports]
+      summary: 保存字段映射（自动匹配 + 手动调整，按表头动态映射）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mapping]
+              properties:
+                mapping:
+                  type: object
+                  additionalProperties: { type: string }
+                  example:
+                    承租人名称: tenant.name
+                    起租日: contract.rent_start
+                    月租金: contract.monthly_rent
+      responses:
+        '200':
+          description: 映射已保存
+        '422':
+          description: 必填字段未映射
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /imports/{import_id}/execute:
+    parameters:
+      - { name: import_id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [imports]
+      summary: 执行导入（错误行阻断；警告行可导入并标记）
+      responses:
+        '200':
+          description: 导入完成
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  import_id: { type: string }
+                  inserted_contracts: { type: integer, example: 129 }
+                  inserted_ledgers: { type: integer, example: 2701 }
+                  report_url: { type: string, example: /api/v1/imports/IMP-20261120-001/report }
+        '422':
+          description: 存在错误行，导入被阻断
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /exports/contracts:
+    get:
+      tags: [exports]
+      summary: 导出合同目录（Excel）
+      parameters:
+        - { name: status, in: query, schema: { type: string } }
+        - { name: building_id, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Excel 文件
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: { type: string, format: binary }
+
+  /exports/ledger:
+    get:
+      tags: [exports]
+      summary: 导出台账流水（Excel）
+      parameters:
+        - { name: year, in: query, schema: { type: integer } }
+      responses:
+        '200':
+          description: Excel 文件
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: { type: string, format: binary }
+
+  /approvals:
+    get:
+      tags: [approvals]
+      summary: 审批记录列表（按合同 / 按对象）
+      parameters:
+        - { name: ref_type, in: query, schema: { type: string } }
+        - { name: ref_id, in: query, schema: { type: string } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 审批记录
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Approval' }
+                  total: { type: integer }
+    post:
+      tags: [approvals]
+      summary: 执行审批（P1 仅系统管理员；同意 / 驳回 + 意见）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ref_type, ref_id, action]
+              properties:
+                ref_type: { type: string, enum: [contract, change, exit, bill, document, entity, bank_account, tax_rate] }
+                ref_id: { type: string, example: '2026-183' }
+                action: { type: string, enum: [approve, reject] }
+                note: { type: string, maxLength: 300, example: 同意，首期款已到账、证照齐全 }
+      responses:
+        '201':
+          description: 审批动作已留痕
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Approval' }
+        '403':
+          description: 仅系统管理员可执行审批
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /admin/users:
+    get:
+      tags: [admin]
+      summary: 账号列表（成员资格侧 denotes 组织树裁剪后的可见范围）
+      parameters:
+        - { name: keyword, in: query, schema: { type: string }, description: 姓名 / 登录账号 / 手机号 }
+        - { name: dept, in: query, schema: { type: string } }
+        - { name: role_id, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [启用, 待激活, 锁定, 停用] } }
+        - { name: health, in: query, schema: { type: string, enum: [未分配角色, 未绑定双因素, 长期未登录, 权限互斥] }, description: 账号体检筛选 }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 账号列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/User' }
+                  total: { type: integer, example: 12 }
+                  health:
+                    type: object
+                    properties:
+                      no_role: { type: integer, example: 1 }
+                      no_mfa: { type: integer, example: 1 }
+                      idle_90d: { type: integer, example: 2 }
+    post:
+      tags: [admin]
+      summary: 新建用户（系统管理员创建，首次登录强制改密）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, name, role]
+              properties:
+                username: { type: string, example: zhaoshang_li }
+                name: { type: string, example: 李招商 }
+                role_ids: { type: array, items: { type: string }, description: 角色集合（多角色） }
+                main_role_id: { type: string, example: R-002 }
+                dept: { type: string, example: 招商部 }
+                post: { type: string, example: 招商经理 }
+                data_scope: { type: string, enum: [全部, 本部门及下属, 本部门, 仅本人], example: 本部门及下属 }
+                valid_to: { type: string, format: date, nullable: true, example: '2026-12-31' }
+                mfa_required: { type: boolean, example: true }
+      responses:
+        '201':
+          description: 创建成功，自动生成激活邀请链接（72 小时有效），首次登录强制改密
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+
+  /admin/users/invitations:
+    post:
+      tags: [admin]
+      summary: 发送 / 重发激活邀请（链接 72 小时有效）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id]
+              properties:
+                user_id: { type: string, example: U-0006 }
+                channel: { type: string, enum: [邮件, 短信], example: 邮件 }
+      responses:
+        '202':
+          description: 邀请已发送
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sent_at: { type: string, example: '2026-10-24 08:40:12' }
+                  expires_at: { type: string, example: '2026-10-27 08:40:12' }
+
+  /admin/users/{user_id}:
+    parameters:
+      - { name: user_id, in: path, required: true, schema: { type: string } }
+    patch:
+      tags: [admin]
+      summary: 编辑用户（角色 / 停用；权限变更即时生效并留痕）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dept: { type: string }
+                post: { type: string }
+                data_scope: { type: string, enum: [全部, 本部门及下属, 本部门, 仅本人] }
+                valid_to: { type: string, format: date, nullable: true }
+                must_change_password: { type: boolean }
+                remark: { type: string }
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+
+  /admin/users/{user_id}/status:
+    parameters:
+      - { name: user_id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [admin]
+      summary: 账号状态机（启用 / 停用 / 解锁 / 离职同步）
+      description: |
+        状态取值：启用 enabled ｜ 待激活 invited ｜ 锁定 locked ｜ 停用 disabled。
+        停用或启用会踢除全部会话；解锁需清零失败计数；离职停用由 HR 接口同步触发并必须携带 transfer_no。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [enable, disable, unlock, leave] }
+                reason: { type: string, example: 离职停用（HR 同步） }
+                transfer_no: { type: string, example: TR-2026-008 }
+      responses:
+        '200':
+          description: 状态已变更并留痕
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '409':
+          description: 校验失败（如停用前未完成离职移交）
+
+  /admin/users/{user_id}/password/reset:
+    parameters:
+      - { name: user_id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [admin]
+      summary: 重置密码（生成一次性口令，下次登录强制修改）
+      description: 带二次校验：操作人不得重置自己的密码；财务 / 系统管理员需双人复核。
+      responses:
+        '200':
+          description: 已生成一次性口令并下发
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  must_change_password: { type: boolean, example: true }
+                  sent_to: { type: string, example: '138****0004' }
+                  log_id: { type: string, example: AL-20261024-00088 }
+
+  /admin/users/{user_id}/roles:
+    parameters:
+      - { name: user_id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [admin]
+      summary: 该账号的角色集合与数据范围
+      responses:
+        '200':
+          description: 角色集合
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserRoleBinding' }
+    put:
+      tags: [admin]
+      summary: 覆盖写入角色集合 / 主角色 / 数据范围（含临时授权）
+      description: 权限变更即时生效（服务端刷新权限缓存）；旧值新值写入 audit_log；差异项返回 effective_diff。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UserRoleBindingInput' }
+      responses:
+        '200':
+          description: 已生效
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  effective_from: { type: string, example: '2026-10-24 08:40:12' }
+                  diff: { type: array, items: { type: string }, example: ['plan.edit_unreconciled: read -> full'] }
+
+  /admin/users/{user_id}/transfer:
+    parameters:
+      - { name: user_id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [admin]
+      summary: 离职移交（合同 / 客户 / 待办 / 审批权限移交给接收人）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [to_user_id]
+              properties:
+                to_user_id: { type: string, example: U-0003 }
+                scope: { type: array, items: { type: string, enum: [合同, 客户, 待办, 审批权限, 中介] }, example: [合同, 客户, 待办, 审批权限] }
+                basis_ref: { type: string, example: '离职移交单 TR-2026-008' }
+      responses:
+        '200':
+          description: 移交完成并生成移交单
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  transfer_no: { type: string, example: TR-2026-008 }
+                  moved: { type: integer, example: 15 }
+
+  /admin/roles:
+    get:
+      tags: [admin]
+      summary: 角色列表（含成员数、是否系统内置）
+      responses:
+        '200':
+          description: 角色列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Role' }
+    post:
+      tags: [admin]
+      summary: 新增角色（复制已有角色权限后再改差异项）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RoleInput' }
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Role' }
+
+  /admin/roles/{role_id}:
+    parameters:
+      - { name: role_id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [admin]
+      summary: 角色详情（含权限矩阵）
+      responses:
+        '200':
+          description: 角色详情
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Role' }
+    patch:
+      tags: [admin]
+      summary: 编辑角色名称 / 说明 / 是否启用
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RoleInput' }
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Role' }
+    delete:
+      tags: [admin]
+      summary: 删除角色
+      description: 系统内置角色不可删除；已有成员的角色须先迁移成员。
+      parameters:
+        - { name: migrate_to, in: query, schema: { type: string }, description: 成员迁移目标角色 }
+      responses:
+        '204': { description: 已删除 }
+        '409': { description: 内置角色或仍有成员 }
+
+  /admin/roles/{role_id}/permissions:
+    parameters:
+      - { name: role_id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [admin]
+      summary: 该角色的权限项取值（full / read / none）
+      responses:
+        '200':
+          description: 权限矩阵
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/RolePermission' }
+    put:
+      tags: [admin]
+      summary: 覆盖写入该角色权限（三态：可编辑 / 只读 / 不可见）
+      description: |
+        菜单隐藏不等于鉴权通过：服务端对每个 perm_code 独立校验；变更即时生效并写入 audit_log。
+        返回被赋权的差额明细，便于前端提示「本次新增 / 收紧了哪些权限」。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items: { $ref: '#/components/schemas/RolePermission' }
+                reason: { type: string, example: 财务需要自助调整未核销期次 }
+      responses:
+        '200':
+          description: 已生效
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  changed: { type: integer, example: 3 }
+                  diff: { type: array, items: { type: string } }
+                  log_id: { type: string, example: AL-20261024-00088 }
+
+  /admin/roles/{role_id}/members:
+    parameters:
+      - { name: role_id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [admin]
+      summary: 该角色下的成员
+      responses:
+        '200':
+          description: 成员列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/User' }
+
+  /admin/permissions:
+    get:
+      tags: [admin]
+      summary: 权限项清单（按模块分组）
+      description: |
+        类型四档：menu 菜单可见 / action 按钮与动作 / api 接口可调用 / field 数据字段可见与脱敏。
+        sensitive = true 的权限项须二次验证并强制留痕。
+      parameters:
+        - { name: module, in: query, schema: { type: string, enum: [合同, 房源, 客户, 财务, 中介佣金, 退租, 提醒审批, 系统] } }
+        - { name: type, in: query, schema: { type: string, enum: [menu, action, api, field] } }
+      responses:
+        '200':
+          description: 权限项列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Permission' }
+
+  /admin/security-policies:
+    get:
+      tags: [admin]
+      summary: 登录与安全策略（口令 / MFA / 会话锁定 / 访问边界 / 脱敏 / 留痕）
+      responses:
+        '200':
+          description: 策略集合
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecurityPolicy' }
+    put:
+      tags: [admin]
+      summary: 更新安全策略
+      description: 策略修改须双人复核（提出人 ≠ 复核人）；敏感策略放宽后立即踢下线全部受影响会话。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SecurityPolicy' }
+      responses:
+        '200':
+          description: 已生效
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecurityPolicy' }
+
+  /admin/audit-logs:
+    get:
+      tags: [admin]
+      summary: 操作留痕检索（按对象 / 人 / 时间 / 事件类型，可导出）
+      parameters:
+        - { name: event_type, in: query, schema: { type: string, enum: [账号, 角色, 权限, 登录, 审批, 导出] } }
+        - { name: ref_type, in: query, schema: { type: string } }
+        - { name: ref_id, in: query, schema: { type: string } }
+        - { name: actor, in: query, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 留痕列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/AuditLog' }
+                  total: { type: integer }
+
+  /admin/backups:
+    get:
+      tags: [admin]
+      summary: 备份列表
+      responses:
+        '200':
+          description: 备份列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Backup' }
+    post:
+      tags: [admin]
+      summary: 立即备份（应用内快照）
+      responses:
+        '201':
+          description: 备份完成
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Backup' }
+
+  /admin/backups/{backup_id}/restore:
+    parameters:
+      - { name: backup_id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [admin]
+      summary: 从备份恢复（敏感操作，二次确认 + 留痕）
+      responses:
+        '200':
+          description: 恢复完成
+        '409':
+          description: 恢复前需先做一次快照
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /mp/home:
+    get:
+      tags: [mp]
+      summary: 小程序首页（待办提醒 + 经营摘要）
+      responses:
+        '200':
+          description: 首页数据
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  todos:
+                    type: array
+                    items: { $ref: '#/components/schemas/Reminder' }
+                  summary:
+                    type: object
+                    properties:
+                      active_contracts: { type: integer, example: 17 }
+                      leased_area: { type: number, example: 16587.00 }
+                      occupancy: { type: number, example: 0.684 }
+                      month_amount: { type: number, example: 212400.00 }
+                      month_outstanding: { type: number, example: 21452.00 }
+
+  /mp/contracts:
+    get:
+      tags: [mp]
+      summary: 小程序合同列表
+      parameters:
+        - { name: keyword, in: query, schema: { type: string } }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 合同列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ContractListItem' }
+                  total: { type: integer }
+
+  /mp/contracts/{contract_id}:
+    parameters:
+      - { name: contract_id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [mp]
+      summary: 小程序合同详情（三口径 + 逐期收款记录）
+      responses:
+        '200':
+          description: 合同详情
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  contract: { $ref: '#/components/schemas/ContractListItem' }
+                  totals:
+                    type: object
+                    properties:
+                      amount: { type: number }
+                      received: { type: number }
+                      outstanding: { type: number }
+                  records:
+                    type: array
+                    items: { $ref: '#/components/schemas/Receivable' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: session-token
+      description: 登录接口返回的会话令牌；会话 12 小时过期。
+
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    PageSize:
+      name: page_size
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+
+  responses:
+    Unauthorized:
+      description: 未登录 / 会话过期
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            code: UNAUTHORIZED
+            message: 会话已过期，请重新登录
+            request_id: req_8c31a2
+    Forbidden:
+      description: 越权访问（已记 audit_log）
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            code: FORBIDDEN
+            message: 当前角色无权执行该操作
+            request_id: req_8c31a3
+    NotFound:
+      description: 对象不存在
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            code: NOT_FOUND
+            message: 合同不存在
+            request_id: req_8c31a4
+
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, example: VALIDATION_FAILED }
+        message: { type: string, example: 起租日必须等于免租结束次日 }
+        details:
+          type: array
+          items:
+            type: object
+            properties:
+              field: { type: string, example: rent_start }
+              reason: { type: string, example: 'rent_start 2027-02-01 ≠ free_end 2027-01-31 + 1 天' }
+        request_id: { type: string, example: req_8c31a5 }
+
+    User:
+      type: object
+      properties:
+        user_id: { type: string, example: U-0007 }
+        emp_no: { type: string, example: E-005 }
+        username: { type: string, example: caiwu_zhang }
+        name: { type: string, example: 吴财务 }
+        role: { type: string, enum: [决策人, 招商, 财务, 物业, 系统管理员], description: 兼容旧字段 = 主角色 }
+        role_ids: { type: array, items: { type: string }, example: [R-003] }
+        main_role_id: { type: string, example: R-003 }
+        dept: { type: string, example: 财务部 }
+        post: { type: string, example: 财务负责人 }
+        data_scope: { type: string, enum: [全部, 本部门及下属, 本部门, 仅本人], example: 全部 }
+        phone: { type: string }
+        email: { type: string }
+        source: { type: string, enum: [手动创建, HR 同步, 外部账号], example: 手动创建 }
+        status: { type: string, enum: [启用, 待激活, 锁定, 停用], example: 启用 }
+        is_active: { type: boolean, example: true }
+        failed_count: { type: integer, example: 0 }
+        locked_until: { type: string, nullable: true, example: null }
+        mfa_type: { type: string, enum: [totp, sms, email_otp, none], example: totp }
+        must_change_password: { type: boolean, example: false }
+        valid_from: { type: string, format: date, example: '2023-03-06' }
+        valid_to: { type: string, format: date, nullable: true, example: null }
+        last_login_at: { type: string, example: '2026-10-24 09:05:00' }
+        last_login_ip: { type: string, example: 10.10.3.6 }
+
+    ContractListItem:
+      type: object
+      properties:
+        contract_id: { type: string, example: C-000183 }
+        contract_no: { type: string, example: '2026-183' }
+        tenant: { type: string, example: ××科技有限公司 }
+        tenant_base: { type: string, example: ××科技 }
+        unit_summary: { type: string, example: '3|A|1203' }
+        area: { type: number, example: 200.00 }
+        monthly_rent: { type: number, example: 30416.67 }
+        rent_start: { type: string, format: date, example: '2027-01-30' }
+        end_date: { type: string, format: date, example: '2029-10-31' }
+        lc: { type: string, example: leasing }
+        concession_rate: { type: number, nullable: true, example: 0.131, description: 让利率；> 0.08 需复核 }
+        ner: { type: number, nullable: true, example: 2.28, description: 净有效单价（元/㎡/天） }
+        outstanding: { type: number, example: 392831.25 }
+
+    Contract:
+      allOf:
+        - $ref: '#/components/schemas/ContractListItem'
+        - type: object
+          properties:
+            tenant_id: { type: string, example: T-00183 }
+            entity_id: { type: string, example: '91310115MA1K3XXXXX' }
+            agent_id: { type: string, nullable: true, example: A-023, description: 直客留空 }
+            sign_date: { type: string, format: date, example: '2026-10-20' }
+            effective_date: { type: string, format: date, example: '2026-10-25' }
+            delivery_date: { type: string, format: date, example: '2026-11-01' }
+            acceptance_date: { type: string, format: date, nullable: true }
+            fit_out_from: { type: string, format: date, nullable: true }
+            fit_out_to: { type: string, format: date, nullable: true }
+            free_start: { type: string, format: date, example: '2026-11-01' }
+            free_end: { type: string, format: date, example: '2027-01-29' }
+            free_days: { type: integer, example: 90 }
+            start_date: { type: string, format: date, example: '2026-11-01', description: 合同起始日（含装修与免租） }
+            vacate_date: { type: string, format: date, nullable: true }
+            prev_lc: { type: string, nullable: true, example: leasing }
+            price_day: { type: number, example: 2.50 }
+            quarterly_rent: { type: number, example: 91250.01 }
+            escalation: { type: string, example: 第2年起+5%封顶15% }
+            deposit_months: { type: integer, example: 2 }
+            deposit_amount: { type: number, example: 60833.33 }
+            pay_terms: { type: string, example: 押二付三 }
+            prop_price_month: { type: number, example: 22 }
+            prop_free_days: { type: integer, example: 0 }
+            rent_free_mode: { type: string, enum: [装修免租, 经营免租, 组合], example: 组合 }
+            rent_free_clawback: { type: string, enum: [全额追回, 按比例, 不追回], example: 按比例 }
+            escalation_base: { type: string, enum: [首年租金, 上一年度租金], example: 上一年度租金 }
+            tax_included: { type: boolean, example: true }
+            tax_point: { type: number, example: 9, description: 签约日税率快照 }
+            account_no: { type: string, example: '1219 **** **** 8801', description: 默认收款账号快照 }
+            sign_mode: { type: string, enum: [paper, esign], example: paper }
+            sign_status: { type: string, enum: [unsigned, signed, sealed], example: signed }
+            contract_type: { type: string, example: 固定租期 }
+            template_version: { type: string, example: V1.2 }
+            notice_address: { type: string, example: ××路 88 号 1203 室 }
+            renew_notice_days: { type: integer, example: 60 }
+            risk_level: { type: string, enum: [A, B, C], example: B }
+            receivable: { type: number, example: 530331.25 }
+            received: { type: number, example: 137500.00 }
+            outstanding: { type: number, example: 392831.25 }
+            rent_concessions:
+              type: array
+              items:
+                type: object
+                properties:
+                  kind: { type: string, example: 免租 }
+                  months: { type: integer, example: 3 }
+            remark: { type: string }
+
+    ContractCreate:
+      type: object
+      required: [tenant_id, units, rent_start, end_date, monthly_rent, pay_terms, deposit_months, sign_date]
+      properties:
+        tenant_id: { type: string, example: T-00183 }
+        entity_id: { type: string, example: '91310115MA1K3XXXXX' }
+        agent_id: { type: string, nullable: true }
+        units:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/ContractUnitInput' }
+        sign_date: { type: string, format: date }
+        delivery_date: { type: string, format: date }
+        free_start: { type: string, format: date }
+        free_end: { type: string, format: date, description: 必须满足 rent_start = free_end + 1 天 }
+        rent_start: { type: string, format: date }
+        end_date: { type: string, format: date }
+        price_day: { type: number, example: 2.50 }
+        monthly_rent: { type: number, example: 30416.67 }
+        escalation: { type: string, example: 第2年起+5% }
+        escalation_base: { type: string, enum: [首年租金, 上一年度租金] }
+        pay_terms: { type: string, example: 押二付三 }
+        deposit_months: { type: integer, minimum: 0, maximum: 6 }
+        prop_price_month: { type: number }
+        rent_concessions:
+          type: array
+          items:
+            type: object
+            properties:
+              kind: { type: string, enum: [免租, 装修补贴, 物业减免, 押金减半, 年付折扣, 递增冻结] }
+              months: { type: integer }
+              amount: { type: number }
+        tax_included: { type: boolean }
+        sign_mode: { type: string, enum: [paper, esign], default: paper }
+        contract_type: { type: string }
+        template_version: { type: string }
+        remark: { type: string }
+
+    ContractUpdate:
+      type: object
+      description: 仅 draft / pending_sign 状态可改；其余状态请走变更单（/contracts/{id}/changes 由 change 表承载）。
+      properties:
+        monthly_rent: { type: number }
+        escalation: { type: string }
+        pay_terms: { type: string }
+        free_start: { type: string, format: date }
+        free_end: { type: string, format: date }
+        remark: { type: string }
+
+    ContractUnitInput:
+      type: object
+      required: [unit_id, rent_area]
+      properties:
+        unit_id: { type: string, example: '3|A|1203' }
+        rent_area: { type: number, example: 200.00 }
+        is_primary: { type: boolean, default: false }
+        start_date: { type: string, format: date, nullable: true }
+        end_date: { type: string, format: date, nullable: true }
+
+    ContractUnit:
+      type: object
+      properties:
+        contract_id: { type: string }
+        unit_id: { type: string }
+        rent_area: { type: number }
+        is_primary: { type: boolean }
+        start_date: { type: string, format: date, nullable: true }
+        end_date: { type: string, format: date, nullable: true }
+        split_from: { type: string, nullable: true }
+
+    Change:
+      type: object
+      properties:
+        no: { type: string, example: CH-2027-012 }
+        contract_id: { type: string }
+        type: { type: string, enum: [租金, 面积, 租期, 付款, 主体, 用途] }
+        status: { type: string, enum: [draft, approved, effective, rejected] }
+        before_after:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              before: {}
+              after: {}
+          example:
+            price_day: { before: 2.5, after: 2.35 }
+        effective_at: { type: string, format: date }
+        approved_by: { type: string }
+        approved_at: { type: string, format: date }
+        doc_ref: { type: string, description: 补充协议编号；无协议不得生效 }
+        note: { type: string }
+
+    QuoteCalcInput:
+      type: object
+      required: [area, list_price, rent_start, end_date, concessions]
+      properties:
+        area: { type: number, example: 500.00 }
+        list_price: { type: number, example: 2.50, description: 挂牌单价（元/㎡/天，不含税） }
+        rent_start: { type: string, format: date, example: '2027-02-01' }
+        end_date: { type: string, format: date, example: '2030-01-31' }
+        escalation: { type: string, example: 第2年起+5% }
+        escalation_base: { type: string, enum: [首年租金, 上一年度租金], default: 上一年度租金 }
+        concessions:
+          type: array
+          description: 优惠包（先免后折）
+          items:
+            type: object
+            properties:
+              kind: { type: string, enum: [免租, 装修补贴, 物业减免, 押金减半, 年付折扣, 递增冻结] }
+              months: { type: integer, description: 免租月数 }
+              amount: { type: number, description: 补贴类金额（元）或抵租金金额 }
+        tax_included: { type: boolean, default: false }
+
+    QuoteCalcResult:
+      type: object
+      properties:
+        list_price: { type: number, example: 2.50 }
+        monthly_rent: { type: number, example: 38020.83 }
+        total_receivable: { type: number, example: 1438328.13 }
+        total_concession: { type: number, example: 189062.50 }
+        ner: { type: number, example: 2.28 }
+        concession_rate: { type: number, example: 0.131 }
+        warn: { type: string, nullable: true, example: 让利率 13.1% ＞ 8% 需复核 }
+        yearly:
+          type: array
+          items:
+            type: object
+            properties:
+              year: { type: integer, example: 1 }
+              days: { type: integer, example: 365 }
+              daily_price: { type: number, example: 2.5 }
+              escalation: { type: string, example: — }
+              gross: { type: number, example: 456250.00 }
+              concession: { type: number, example: 189062.50 }
+              net: { type: number, example: 267187.50 }
+        straight_line_monthly: { type: number, example: 35760.75, description: 会计口径（直线法）月均确认 }
+
+    Receivable:
+      type: object
+      properties:
+        bill_no: { type: string, example: BL-202701-0183 }
+        contract_id: { type: string, example: '2026-183' }
+        tenant: { type: string, example: ××科技有限公司 }
+        period_from: { type: string, format: date, example: '2027-01-30' }
+        period_to: { type: string, format: date, example: '2027-04-29' }
+        due_date: { type: string, format: date, example: '2027-01-25' }
+        grace_days: { type: integer, example: 5 }
+        cat: { type: string, example: 房租 }
+        amount: { type: number, example: 91250.00 }
+        received: { type: number, example: 91250.00 }
+        outstanding: { type: number, example: 0.00 }
+        paid_date: { type: string, format: date, nullable: true }
+        tax_point: { type: number, example: 9 }
+        account_id: { type: string, example: BA-0012, description: 当期收款账户（分配结果快照） }
+        bill_status: { type: string, enum: [pending, partial, paid, overdue] }
+        dunning_level: { type: string, enum: [M0, M1, M2, M3] }
+        invoice_no: { type: string, nullable: true }
+        overdue_days: { type: integer, example: 22 }
+
+    Tenant:
+      type: object
+      properties:
+        tenant_id: { type: string, example: T-00183 }
+        name: { type: string, example: ××科技有限公司 }
+        tenant_base: { type: string, example: ××科技 }
+        tenant_type: { type: string, enum: [公司, 个人] }
+        contact: { type: string, example: 李经理 }
+        phone: { type: string }
+        email: { type: string }
+        seq: { type: integer, example: 183 }
+        credit_code: { type: string, nullable: true }
+        id_type: { type: string, nullable: true }
+        id_no: { type: string, nullable: true, description: 脱敏存储 }
+        legal_rep: { type: string, nullable: true }
+        industry: { type: string }
+        credit_level: { type: string, enum: [A, B, C] }
+        kyc_status: { type: string, enum: [未查, 通过, 有条件通过, 拒绝] }
+        blacklist_flag: { type: boolean }
+        source_channel: { type: string }
+        first_sign_date: { type: string, format: date, nullable: true }
+        contracts_count: { type: integer, example: 3 }
+        totals:
+          type: object
+          properties:
+            amount: { type: number }
+            received: { type: number }
+            outstanding: { type: number }
+
+    TenantInput:
+      type: object
+      required: [name, tenant_type]
+      properties:
+        name: { type: string }
+        tenant_type: { type: string, enum: [公司, 个人] }
+        contact: { type: string }
+        phone: { type: string }
+        email: { type: string }
+        credit_code: { type: string, description: 公司必填 }
+        id_type: { type: string }
+        id_no: { type: string }
+        legal_rep: { type: string }
+        industry: { type: string }
+        credit_level: { type: string, enum: [A, B, C] }
+        kyc_status: { type: string, enum: [未查, 通过, 有条件通过, 拒绝] }
+        source_channel: { type: string }
+
+    TenantContact:
+      type: object
+      properties:
+        contact_id: { type: string, example: TC-0026 }
+        tenant_id: { type: string }
+        name: { type: string }
+        role: { type: string, enum: [签约, 财务, 对接, 紧急] }
+        phone: { type: string }
+        email: { type: string }
+        is_default: { type: boolean }
+        is_valid: { type: boolean }
+        remark: { type: string }
+
+    TenantContactInput:
+      type: object
+      required: [name, role, phone]
+      properties:
+        name: { type: string }
+        role: { type: string, enum: [签约, 财务, 对接, 紧急] }
+        phone: { type: string }
+        email: { type: string }
+        is_default: { type: boolean }
+        remark: { type: string }
+
+    Unit:
+      type: object
+      properties:
+        unit_id: { type: string, example: '3|A|1203' }
+        building_id: { type: string, example: B-03 }
+        building: { type: string, example: 3 号楼 }
+        block: { type: string, example: A }
+        room: { type: string, example: '1203' }
+        floor_num: { type: integer, example: 12 }
+        rent_area: { type: number, example: 200.00 }
+        actual_area: { type: number, nullable: true }
+        area_type: { type: string, enum: [建筑面积, 套内面积] }
+        usable_ratio: { type: number, nullable: true }
+        list_price: { type: number, example: 2.50 }
+        unit_status: { type: string, enum: [空置, 锁定, 在租, 退租中, 整备中] }
+        handover_date: { type: string, format: date, nullable: true }
+        split_from: { type: string, nullable: true }
+
+    MatrixCell:
+      type: object
+      properties:
+        unit_id: { type: string, example: '3|A|1203' }
+        room: { type: string, example: '1203' }
+        unit_status: { type: string, enum: [空置, 锁定, 在租, 退租中, 整备中] }
+        tenant_short: { type: string, example: 上海XX, description: 承租人 ≤6 字截断 }
+        rent_area: { type: number, example: 200.00 }
+        colspan: { type: integer, example: 2, description: 拆分子房间合并单元格跨度 }
+        children:
+          type: array
+          description: 拆分子房间（单间拆多间，如 209 ▾ 拆分为 2091 / 2092 / 2093）
+          items: { type: string }
+
+    Agent:
+      type: object
+      properties:
+        agent_id: { type: string, example: A-023 }
+        agent: { type: string, example: 张季红 }
+        agent_type: { type: string, enum: [直客, 中介, 代理, 老客户推荐] }
+        agent_svc_days:
+          type: object
+          properties:
+            first: { type: integer, example: 45 }
+            renew: { type: integer, example: 20 }
+        settle_cycle: { type: string, enum: [月结, 季结, 年结] }
+        is_exclusive: { type: boolean }
+        protection_days: { type: integer, example: 180 }
+
+    AgentInput:
+      type: object
+      required: [agent, agent_type]
+      properties:
+        agent: { type: string }
+        agent_type: { type: string, enum: [直客, 中介, 代理, 老客户推荐] }
+        agent_svc_days:
+          type: object
+          properties:
+            first: { type: integer, minimum: 15, maximum: 180 }
+            renew: { type: integer, minimum: 15, maximum: 90 }
+        settle_cycle: { type: string, enum: [月结, 季结, 年结] }
+        is_exclusive: { type: boolean }
+        protection_days: { type: integer, minimum: 0, maximum: 730 }
+
+    Commission:
+      type: object
+      properties:
+        settle_no: { type: string, example: CS-2026-018 }
+        agent_id: { type: string, nullable: true, description: 直客留空 }
+        contract_id: { type: string, example: '2026-183' }
+        fee_type: { type: string, enum: [中介费, 招商服务费] }
+        basis_type: { type: string, enum: [月租金, 单价 × 面积] }
+        basis: { type: number, example: 30416.67 }
+        months: { type: number, nullable: true, example: 1.5 }
+        days: { type: integer, nullable: true, example: 45 }
+        rate: { type: number, nullable: true }
+        amount: { type: number, example: 57031.25 }
+        paid: { type: number, example: 0.00 }
+        outstanding: { type: number, example: 57031.25 }
+        settle_date: { type: string, format: date, nullable: true }
+        status: { type: string, enum: [待结算, 部分, 结清, 作废] }
+        first_sign: { type: boolean, example: true, description: 首签判定结果 }
+        reverse_ref: { type: string, nullable: true, description: 冲回来源退租单 }
+
+    ExitCreate:
+      type: object
+      required: [contract_id, reason, planned_exit_date]
+      properties:
+        contract_id: { type: string, example: '2026-183' }
+        reason: { type: string, enum: [expiry, early, breach], description: 到期 / 提前 / 违约 }
+        planned_exit_date: { type: string, format: date }
+        note: { type: string, maxLength: 300 }
+
+    Exit:
+      type: object
+      properties:
+        no: { type: string, example: TZ-2029-006 }
+        contract_id: { type: string }
+        reason: { type: string, enum: [expiry, early, breach] }
+        status: { type: string, enum: [active, done, cancel] }
+        step: { type: integer, example: 3 }
+        done: { type: array, items: { type: integer }, example: [1, 2] }
+        prev_lc: { type: string, example: leasing }
+        apply_date: { type: string, format: date }
+        planned_exit_date: { type: string, format: date }
+        actual_exit_date: { type: string, format: date, nullable: true }
+        settlement: { $ref: '#/components/schemas/Settlement' }
+        deposit_deduct_items:
+          type: array
+          items:
+            type: object
+            properties:
+              item: { type: string }
+              amount: { type: number }
+              basis: { type: string }
+        restore_cost: { type: number, nullable: true }
+        occupation_fee: { type: number, nullable: true }
+        legal_stage: { type: string, nullable: true, enum: [催告, 解除, 诉讼, 执行, 完结] }
+        closed_at: { type: string, format: date, nullable: true }
+        docs: { type: array, items: { type: string } }
+
+    Settlement:
+      type: object
+      properties:
+        arrears: { type: number, example: 0.00, description: 欠租（截至交还日，含滞纳金） }
+        penalty: { type: number, example: 58842.00, description: 提前退租违约金（3–6 个月租金） }
+        concession_clawback: { type: number, example: 38020.83, description: 优惠追回（全额或按未履行比例） }
+        occupation_fee: { type: number, example: 0.00, description: 占用费（日租金 1.5–2 倍 × 逾期天数） }
+        utilities: { type: number, example: 4215.60, description: 水电 / 物业抄表结算 }
+        total_deduct: { type: number, example: 101078.43 }
+        deposit: { type: number, example: 58842.00 }
+        balance: { type: number, example: -42236.43, description: 押金不足时应补缴（纳入应收继续追偿） }
+        refund_due_date: { type: string, format: date, nullable: true, example: '2026-11-26', description: 退还倒计时到期日（验收后 7–15 个工作日） }
+        offset_order:
+          type: array
+          items: { type: string }
+          example: [费用, 违约金, 租金, 损害赔偿]
+
+    ReminderRule:
+      type: object
+      properties:
+        code: { type: string, example: contract_expiry }
+        name: { type: string, example: 合同到期 }
+        trigger: { type: string, example: T−180 / 90 / 60 / 30 天 }
+        lead_days: { type: array, items: { type: integer }, example: [180, 90, 60, 30] }
+        channels: { type: array, items: { type: string }, example: [站内, 小程序] }
+        roles: { type: array, items: { type: string }, example: [招商, 决策人] }
+        enabled: { type: boolean }
+
+    Reminder:
+      type: object
+      properties:
+        reminder_id: { type: string, example: RM-20261120-0031 }
+        category: { type: string, enum: [到期, 免租结束, 递增, 应付, 逾期, 退租, 押金退还, 其他] }
+        title: { type: string, example: 北京YY商贸 2027-01-14 到期（剩 84 天） }
+        body: { type: string, example: → 请启动续租意向沟通与市场对标 }
+        ref_type: { type: string, example: contract }
+        ref_id: { type: string, example: '2021-012' }
+        read: { type: boolean, example: false }
+        created_at: { type: string, example: '2026-11-21 08:00:02' }
+
+    Approval:
+      type: object
+      properties:
+        log_id: { type: string, example: AL-20261120-00183 }
+        ref_type: { type: string, example: contract }
+        ref_id: { type: string, example: '2026-183' }
+        action: { type: string, enum: [approve, reject] }
+        actor: { type: string, example: 王 IT（系统管理员） }
+        acted_at: { type: string, example: '2026-11-20 09:15:00' }
+        note: { type: string, example: 同意，首期款已到账、证照齐全 }
+        before_after:
+          type: object
+          nullable: true
+          additionalProperties: true
+
+    ImportValidation:
+      type: object
+      properties:
+        import_id: { type: string, example: IMP-20261120-001 }
+        source: { type: string, enum: [contract_catalog, ledger] }
+        status: { type: string, enum: [uploaded, mapped, validated, executed] }
+        rows_total: { type: integer, example: 131 }
+        rows_ok: { type: integer, example: 129 }
+        warnings:
+          type: array
+          items:
+            type: object
+            properties:
+              row: { type: integer, example: 42 }
+              message: { type: string, example: 面积为空 }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              row: { type: integer, example: 15 }
+              message: { type: string, example: 起租日晚于到期日 }
+        mapping:
+          type: object
+          additionalProperties: { type: string }
+
+    AuditLog:
+      type: object
+      properties:
+        log_id: { type: string, example: AL-20261120-00091 }
+        ref_type: { type: string, example: change }
+        ref_id: { type: string, example: CH-2027-012 }
+        action: { type: string, enum: [新建, 修改, 审批, 作废, 导出, 登录, 登出, 锁定, 解锁, 重置密码, 授权, 回收授权, 移交, 越权拒绝] }
+        actor: { type: string, example: 李××（招商负责人） }
+        acted_at: { type: string, example: '2027-03-18 10:20:00' }
+        before_after:
+          type: object
+          nullable: true
+          additionalProperties: true
+        note: { type: string }
+        effective_from: { type: string, format: date, nullable: true }
+        basis_ref: { type: string, nullable: true }
+        source: { type: string, enum: [web, api, import] }
+
+    AgencyFeeRule:
+      type: object
+      properties:
+        ver: { type: string, example: V3 }
+        months: { type: number, example: 1.5, description: 中介费月数（月租金 × 月数） }
+        renew_pct: { type: number, example: 50, description: 续约按首签金额的比例（%） }
+        sign_scope: { type: string, enum: [仅首签, 首签与续约], example: 仅首签 }
+        gap_days: { type: integer, example: 90, description: 距上份合同结束超过该天数须人工确认首签 / 续约 }
+        basis_field: { type: string, example: contract.monthly_rent, description: 计费基数（不含物业费与押金） }
+        pay_nodes: { type: string, example: 首期款到账后 10 个工作日付 90%；开业满 6 个月付 10% }
+        effective_from: { type: string, format: date, example: '2026-01-01' }
+        effective_to: { type: string, format: date, nullable: true, example: '2025-12-31' }
+        status: { type: string, enum: [生效中, 待生效, 已失效] }
+        remark: { type: string }
+
+    AgencyFeeRuleInput:
+      type: object
+      required: [months, effective_from]
+      properties:
+        months: { type: number, minimum: 0, maximum: 6 }
+        renew_pct: { type: number, minimum: 0, maximum: 100 }
+        sign_scope: { type: string, enum: [仅首签, 首签与续约] }
+        gap_days: { type: integer, minimum: 0, maximum: 365 }
+        pay_nodes: { type: string }
+        effective_from: { type: string, format: date }
+        remark: { type: string }
+
+    AgentRule:
+      type: object
+      properties:
+        agent_id: { type: string, example: A-023 }
+        agency_fee_source: { type: string, enum: [继承全局, 自定义覆盖, 停用], example: 继承全局 }
+        agency_fee_ver: { type: string, example: V3 }
+        agency_fee_months: { type: number, example: 1.5 }
+        agency_fee_basis_ref: { type: string, nullable: true, example: XY-2025-11, description: 覆盖依据（补充协议编号） }
+        svc_fee_enabled: { type: boolean, example: true }
+        svc_fee:
+          type: object
+          properties:
+            formula: { type: string, example: 单日签约租金 × 面积 × 天数 }
+            rent_day_basis: { type: string, enum: [摊薄免租后, 未摊薄], example: 摊薄免租后 }
+            area_basis: { type: string, enum: [计租面积, 建筑面积], example: 计租面积 }
+            default_days: { type: integer, example: 45 }
+            rate_factor: { type: number, example: 1 }
+            max_days: { type: integer, example: 60 }
+            tiers:
+              type: array
+              items: { $ref: '#/components/schemas/AgentSvcTier' }
+        effective_from: { type: string, format: date, example: '2026-09-18' }
+        effective_to: { type: string, format: date, nullable: true }
+        status: { type: string, enum: [生效中, 待生效, 已失效] }
+        remark: { type: string }
+
+    AgentRuleInput:
+      type: object
+      required: [effective_from]
+      properties:
+        agency_fee_source: { type: string, enum: [继承全局, 自定义覆盖, 停用] }
+        agency_fee_months: { type: number, minimum: 0, maximum: 6, nullable: true }
+        agency_fee_basis_ref: { type: string, nullable: true }
+        svc_fee_enabled: { type: boolean }
+        svc_fee:
+          type: object
+          properties:
+            rent_day_basis: { type: string, enum: [摊薄免租后, 未摊薄] }
+            area_basis: { type: string, enum: [计租面积, 建筑面积] }
+            default_days: { type: integer, minimum: 15, maximum: 180 }
+            rate_factor: { type: number, minimum: 0.1, maximum: 2 }
+            max_days: { type: integer, minimum: 15, maximum: 180 }
+            tiers:
+              type: array
+              items: { $ref: '#/components/schemas/AgentSvcTier' }
+        effective_from: { type: string, format: date }
+        remark: { type: string }
+
+    AgentSvcTier:
+      type: object
+      properties:
+        days: { type: integer, example: 45 }
+        tier: { type: string, example: 中枢 }
+        is_default: { type: boolean, example: true }
+        need_approval: { type: boolean, example: false }
+        is_valid: { type: boolean, example: true }
+
+    Backup:
+      type: object
+      properties:
+        backup_id: { type: string, example: BK-20261120-0800 }
+        type: { type: string, enum: [snapshot, hourly, daily, offsite] }
+        size_mb: { type: number, example: 18.6 }
+        created_at: { type: string, example: '2026-11-20 08:00:00' }
+        path: { type: string, example: /backups/daily/BK-20261120-0800.db }
+        verified: { type: boolean, example: true }
+
+    Role:
+      type: object
+      properties:
+        role_id: { type: string, example: R-002 }
+        name: { type: string, example: 招商 }
+        code: { type: string, example: leasing }
+        description: { type: string, example: 合同 / 客户 / 报价 / 退租发起 }
+        member_count: { type: integer, example: 4 }
+        is_system: { type: boolean, example: false, description: 系统内置角色不可删除 }
+        is_valid: { type: boolean, example: true }
+        max_data_scope: { type: string, enum: [全部, 本部门及下属, 本部门, 仅本人], example: 全部 }
+        created_at: { type: string, example: '2026-10-24 08:40:12' }
+
+    RoleInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, example: 招商（外包） }
+        code: { type: string, example: leasing_outsourced }
+        description: { type: string }
+        copy_from: { type: string, example: R-002, description: 从该角色复制权限 }
+        max_data_scope: { type: string, enum: [全部, 本部门及下属, 本部门, 仅本人], example: 仅本人 }
+        is_valid: { type: boolean, example: true }
+
+    RolePermission:
+      type: object
+      properties:
+        perm_code: { type: string, example: receivable.manage }
+        level: { type: string, enum: [full, read, none], example: full }
+        need_2fa: { type: boolean, example: true }
+
+    Permission:
+      type: object
+      properties:
+        perm_code: { type: string, example: receivable.write_off }
+        name: { type: string, example: 收款核销 / 红冲 }
+        type: { type: string, enum: [menu, action, api, field], example: api }
+        module: { type: string, example: 财务 }
+        sensitive: { type: boolean, example: true }
+        need_2fa: { type: boolean, example: true }
+        ref_roles: { type: integer, example: 2 }
+
+    UserRoleBinding:
+      type: object
+      properties:
+        user_id: { type: string, example: U-0003 }
+        main_role_id: { type: string, example: R-002 }
+        role_ids: { type: array, items: { type: string }, example: [R-002] }
+        data_scope: { type: string, enum: [全部, 本部门及下属, 本部门, 仅本人], example: 本部门及下属 }
+        temporary:
+          type: array
+          items:
+            type: object
+            properties:
+              role_id: { type: string, example: R-003 }
+              valid_to: { type: string, format: date, example: '2026-11-30' }
+              basis_ref: { type: string, example: AP-2026-117 }
+
+    UserRoleBindingInput:
+      type: object
+      required: [role_ids]
+      properties:
+        role_ids: { type: array, items: { type: string }, example: [R-002] }
+        main_role_id: { type: string, example: R-002 }
+        data_scope: { type: string, enum: [全部, 本部门及下属, 本部门, 仅本人], example: 本部门及下属 }
+        temporary:
+          type: array
+          items:
+            type: object
+            properties:
+              role_id: { type: string, example: R-003 }
+              valid_to: { type: string, format: date, example: '2026-11-30' }
+              basis_ref: { type: string, example: AP-2026-117 }
+        reason: { type: string, example: 吴财务休假期间代理核销 }
+
+    SecurityPolicy:
+      type: object
+      properties:
+        password:
+          type: object
+          properties:
+            min_length: { type: integer, example: 12 }
+            require_symbols: { type: boolean, example: true }
+            weak_dict: { type: boolean, example: true }
+            expire_days: { type: integer, example: 90 }
+            history_disallow: { type: integer, example: 5 }
+            force_change_on_first_login: { type: boolean, example: true }
+        mfa:
+          type: object
+          properties:
+            enforced_roles: { type: array, items: { type: string }, example: [财务, 系统管理员] }
+            preferred: { type: string, enum: [totp, sms, email_otp], example: totp }
+            exception_users: { type: array, items: { type: string }, example: [U-0011] }
+        session:
+          type: object
+          properties:
+            idle_timeout_min: { type: integer, example: 30 }
+            max_concurrent: { type: integer, example: 2 }
+            fail_lock_threshold: { type: integer, example: 5 }
+            lock_minutes: { type: integer, example: 30 }
+            geo_reverify: { type: boolean, example: true }
+        access:
+          type: object
+          properties:
+            ip_whitelist: { type: array, items: { type: string }, example: ['10.10.*'] }
+            time_window: { type: string, example: '06:00-23:00（外部账号）' }
+            mobile_readonly: { type: boolean, example: true }
+        data:
+          type: object
+          properties:
+            row_scope_levels: { type: array, items: { type: string }, example: [全部, 本部门及下属, 本部门, 仅本人] }
+            mask_fields: { type: array, items: { type: string }, example: [id_no, bank_account] }
+            export_need_approval: { type: boolean, example: true }
+            export_watermark: { type: boolean, example: true }
+        audit:
+          type: object
+          properties:
+            scope: { type: array, items: { type: string }, example: [登录, 权限变更, 金额写操作, 导出] }
+            retain_years: { type: integer, example: 3 }
+            dual_review_actions: { type: array, items: { type: string }, example: [角色变更, 数据恢复, 批量导入] }
+
+security:
+  - bearerAuth: []

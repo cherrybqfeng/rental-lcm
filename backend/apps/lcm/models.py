@@ -1,0 +1,306 @@
+"""业务模型。金额一律 DECIMAL(14,2)，单价 4 位小数，禁止浮点；删除用标记，不物理删除。"""
+from django.db import models
+
+M = dict(max_digits=14, decimal_places=2)
+P = dict(max_digits=10, decimal_places=4)
+
+
+class Building(models.Model):
+    building_id = models.CharField(max_length=16, unique=True)  # B-NN
+    building_name = models.CharField(max_length=64)
+    handover_standard = models.CharField(max_length=8, default="标准")
+
+
+class Unit(models.Model):
+    STATUS = ["空置", "锁定", "在租", "退租中", "整备中"]
+    unit_id = models.CharField(max_length=32, unique=True)  # 楼栋|幢|房号，如 3|A|1203
+    building = models.ForeignKey(Building, on_delete=models.PROTECT)
+    block = models.CharField(max_length=8)
+    room = models.CharField(max_length=16)
+    floor_num = models.SmallIntegerField()
+    actual_area = models.DecimalField(null=True, blank=True, **M)
+    rent_area = models.DecimalField(**M)
+    area_type = models.CharField(max_length=8, default="建筑面积")
+    list_price = models.DecimalField(null=True, blank=True, **P)
+    unit_status = models.CharField(max_length=8, default="空置")
+    is_deleted = models.BooleanField(default=False)  # 拆分/合并墓碑
+    split_of = models.CharField(max_length=32, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["building", "floor_num"]), models.Index(fields=["unit_status"])]
+
+
+class Entity(models.Model):
+    """出租方主体。"""
+    credit_code = models.CharField(max_length=18, unique=True)
+    legal_entity = models.CharField(max_length=128)
+    tax_point = models.DecimalField(max_digits=5, decimal_places=4, default=0)
+    is_valid = models.BooleanField(default=True)
+
+
+class BankAccount(models.Model):
+    account_id = models.CharField(max_length=8, unique=True)  # BA+4
+    entity = models.ForeignKey(Entity, on_delete=models.PROTECT)
+    # 账号全文仅在此表存放；对外接口只回末 4 位（见 serializers.mask_account）
+    bank_account = models.CharField(max_length=64, unique=True)
+    bank = models.CharField(max_length=64)
+    account_name = models.CharField(max_length=128)  # 须与 legal_entity 一致，禁个人账户
+    is_default = models.BooleanField(default=False)
+    is_valid = models.BooleanField(default=True)
+
+
+class Tenant(models.Model):
+    tenant_id = models.CharField(max_length=16, unique=True)  # T-NNNNN
+    name = models.CharField(max_length=128, db_index=True)
+    tenant_base = models.CharField(max_length=128, blank=True)
+    tenant_type = models.CharField(max_length=4, default="公司")
+    contact = models.CharField(max_length=64, blank=True)
+    phone = models.CharField(max_length=32, blank=True)
+    email = models.CharField(max_length=128, blank=True)
+    credit_code = models.CharField(max_length=18, blank=True)
+    id_type = models.CharField(max_length=8, blank=True)
+    id_no_masked = models.CharField(max_length=32, blank=True)  # 仅存脱敏值（末 4 位）
+    legal_rep = models.CharField(max_length=64, blank=True)
+    industry = models.CharField(max_length=32, blank=True)
+    credit_level = models.CharField(max_length=1, default="B")
+    kyc_status = models.CharField(max_length=8, default="未查")
+    blacklist_flag = models.BooleanField(default=False)
+    source_channel = models.CharField(max_length=32, blank=True)
+    first_sign_date = models.DateField(null=True, blank=True)
+
+
+class TenantContact(models.Model):
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE, related_name="contacts")
+    name = models.CharField(max_length=64)
+    role = models.CharField(max_length=4)  # 签约 / 财务 / 对接 / 紧急
+    phone = models.CharField(max_length=32)
+    email = models.CharField(max_length=128, blank=True)
+    is_default = models.BooleanField(default=False)
+    is_valid = models.BooleanField(default=True)
+
+
+class Agent(models.Model):
+    agent_id = models.CharField(max_length=16, unique=True)  # A-YYYY-NN
+    agent = models.CharField(max_length=64)
+    agent_type = models.CharField(max_length=8, default="中介")
+    svc_first = models.PositiveSmallIntegerField(default=45)
+    svc_renew = models.PositiveSmallIntegerField(default=20)
+    settle_cycle = models.CharField(max_length=4, default="季结")
+    is_exclusive = models.BooleanField(default=False)
+    protection_days = models.PositiveSmallIntegerField(default=180)
+
+
+class AgencyFeeRule(models.Model):
+    """全局中介费规则：按版本新增，旧版留存；同一时点只能有一条生效。"""
+    version_no = models.PositiveIntegerField()
+    months = models.DecimalField(max_digits=4, decimal_places=2)
+    renew_pct = models.DecimalField(max_digits=5, decimal_places=2, default=50)
+    gap_days = models.PositiveSmallIntegerField(default=90)
+    effective_from = models.DateField()
+    effective_to = models.DateField(null=True, blank=True)
+    created_by = models.CharField(max_length=64, blank=True)
+
+
+class Contract(models.Model):
+    LC = ["draft", "pending_sign", "signed", "leasing", "amended", "expired", "vacating", "terminated"]
+    contract_no = models.CharField(max_length=16, unique=True)  # YYYY-NNN
+    tenant = models.ForeignKey(Tenant, on_delete=models.PROTECT)
+    agent = models.ForeignKey(Agent, null=True, blank=True, on_delete=models.PROTECT)
+    contract_type = models.CharField(max_length=8, default="固定租期")
+    template_version = models.CharField(max_length=8, default="V1.2")
+    area = models.DecimalField(**M)
+    # 八个独立日期（禁止文本混装）
+    sign_date = models.DateField()
+    effective_date = models.DateField(null=True, blank=True)
+    delivery_date = models.DateField(null=True, blank=True)
+    acceptance_date = models.DateField(null=True, blank=True)
+    fit_out_from = models.DateField(null=True, blank=True)
+    fit_out_to = models.DateField(null=True, blank=True)
+    free_start = models.DateField(null=True, blank=True)
+    free_end = models.DateField(null=True, blank=True)
+    rent_start = models.DateField()
+    end_date = models.DateField()
+    vacate_date = models.DateField(null=True, blank=True)
+    # 商务
+    price_day = models.DecimalField(**P)
+    monthly_rent = models.DecimalField(**M)
+    quarterly_rent = models.DecimalField(null=True, blank=True, **M)
+    escalation_rate = models.DecimalField(max_digits=5, decimal_places=4, default=0)
+    escalation_cap = models.DecimalField(max_digits=5, decimal_places=4, null=True, blank=True)
+    escalation_base = models.CharField(max_length=8, default="上一年度租金")
+    deposit_months = models.DecimalField(max_digits=3, decimal_places=1, default=3)
+    deposit_amount = models.DecimalField(**M)
+    pay_terms = models.CharField(max_length=8, default="押三付三")
+    prop_price_month = models.DecimalField(null=True, blank=True, **P)
+    rent_free_mode = models.CharField(max_length=8, blank=True)
+    rent_free_clawback = models.CharField(max_length=8, blank=True)
+    rent_concessions = models.JSONField(default=list)
+    # 快照（主数据调整不追溯）
+    tax_point = models.DecimalField(max_digits=5, decimal_places=4, default=0)
+    tax_included = models.BooleanField(default=False)
+    account = models.ForeignKey(BankAccount, null=True, blank=True, on_delete=models.PROTECT)
+    # 简化：收款账号快照仅存末 4 位，避免在合同上扩散账号全文
+    account_tail = models.CharField(max_length=4, blank=True)
+    sign_mode = models.CharField(max_length=8, default="paper")
+    sign_status = models.CharField(max_length=8, default="unsigned")
+    notice_address = models.CharField(max_length=200, blank=True)
+    renew_notice_days = models.PositiveSmallIntegerField(default=60)
+    risk_level = models.CharField(max_length=1, default="B")
+    # 状态
+    lc = models.CharField(max_length=14, default="draft", db_index=True)
+    prev_lc = models.CharField(max_length=14, blank=True)
+    plan_total = models.DecimalField(null=True, blank=True, **M)
+    ner = models.DecimalField(null=True, blank=True, **P)
+    concession_rate = models.DecimalField(max_digits=5, decimal_places=4, null=True, blank=True)
+    remark = models.CharField(max_length=500, blank=True)
+    created_by = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["lc", "end_date"])]
+
+
+class ContractUnit(models.Model):
+    """追加式：扩租=新增行，退租=回填退租日，不改写不删除。"""
+    contract = models.ForeignKey(Contract, on_delete=models.CASCADE, related_name="units")
+    unit = models.ForeignKey(Unit, on_delete=models.PROTECT)  # PROTECT：历史关联保留
+    rent_area = models.DecimalField(**M)
+    is_primary = models.BooleanField(default=False)
+    start_date = models.DateField(null=True, blank=True)
+    end_date = models.DateField(null=True, blank=True)
+    split_from = models.CharField(max_length=32, blank=True)
+
+    class Meta:
+        unique_together = [("contract", "unit")]
+
+
+class Change(models.Model):
+    no = models.CharField(max_length=20, unique=True)  # CH-YYYY-NNN
+    contract = models.ForeignKey(Contract, on_delete=models.PROTECT, related_name="changes")
+    type = models.CharField(max_length=4)
+    status = models.CharField(max_length=10, default="draft")
+    before_after = models.JSONField(default=dict)
+    effective_at = models.DateField(null=True, blank=True)
+    approved_by = models.CharField(max_length=64, blank=True)
+    doc_ref = models.CharField(max_length=40, blank=True)  # 无补充协议编号不得生效
+    note = models.CharField(max_length=300, blank=True)
+    created_by = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class Receivable(models.Model):
+    bill_no = models.CharField(max_length=24, unique=True)  # BL-YYYYMM-NNNN
+    contract = models.ForeignKey(Contract, on_delete=models.PROTECT, related_name="receivables")
+    seq = models.PositiveSmallIntegerField(default=1)
+    period_from = models.DateField()
+    period_to = models.DateField()
+    due_date = models.DateField()
+    grace_days = models.PositiveSmallIntegerField(default=0)
+    cat = models.CharField(max_length=8, default="房租")
+    amount = models.DecimalField(**M)
+    received = models.DecimalField(default=0, **M)
+    tax_point = models.DecimalField(max_digits=5, decimal_places=4, default=0)
+    account_tail = models.CharField(max_length=4, blank=True)
+    paid_date = models.DateField(null=True, blank=True)
+    invoice_no = models.CharField(max_length=32, blank=True)
+    void = models.BooleanField(default=False)  # 作废不删
+
+    class Meta:
+        indexes = [models.Index(fields=["contract", "due_date"])]
+
+    @property
+    def outstanding(self):
+        return self.amount - self.received
+
+
+class Receipt(models.Model):
+    """核销流水：只增不改；更正走红冲（负数记录），不物理删除。"""
+    receivable = models.ForeignKey(Receivable, on_delete=models.PROTECT, related_name="receipts")
+    amount = models.DecimalField(**M)
+    paid_date = models.DateField()
+    method = models.CharField(max_length=8, default="银行转账")
+    voucher_no = models.CharField(max_length=40, blank=True)
+    remark = models.CharField(max_length=300, blank=True)
+    operator = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class Commission(models.Model):
+    settle_no = models.CharField(max_length=24, unique=True)
+    agent = models.ForeignKey(Agent, null=True, on_delete=models.PROTECT)
+    contract = models.ForeignKey(Contract, on_delete=models.PROTECT, related_name="commissions")
+    fee_type = models.CharField(max_length=8)  # 中介费 / 招商服务费
+    basis_type = models.CharField(max_length=8)
+    basis = models.DecimalField(max_digits=14, decimal_places=4)
+    months = models.DecimalField(max_digits=4, decimal_places=2, null=True, blank=True)
+    days = models.PositiveSmallIntegerField(null=True, blank=True)
+    rate = models.DecimalField(max_digits=6, decimal_places=4, null=True, blank=True)
+    amount = models.DecimalField(**M)  # 冲回为负数红字单
+    paid = models.DecimalField(default=0, **M)
+    status = models.CharField(max_length=6, default="待确认")  # 待确认 / 待结算 / 部分 / 结清 / 作废
+    first_sign = models.BooleanField(default=True)
+    reverse_ref = models.CharField(max_length=24, blank=True)
+    settle_date = models.DateField(null=True, blank=True)
+    voucher = models.CharField(max_length=40, blank=True)
+
+    class Meta:
+        unique_together = [("contract", "fee_type", "reverse_ref")]  # 一单一费，防重复
+
+
+class Exit(models.Model):
+    no = models.CharField(max_length=20, unique=True)  # TZ-YYYY-NNN
+    contract = models.ForeignKey(Contract, on_delete=models.PROTECT, related_name="exits")
+    reason = models.CharField(max_length=8)  # expiry / early / breach
+    status = models.CharField(max_length=8, default="active")  # active / done / cancel
+    step = models.PositiveSmallIntegerField(default=1)
+    done_steps = models.JSONField(default=list)
+    prev_lc = models.CharField(max_length=14, blank=True)
+    apply_date = models.DateField(null=True, blank=True)
+    planned_exit_date = models.DateField()
+    actual_exit_date = models.DateField(null=True, blank=True)
+    acceptance_date = models.DateField(null=True, blank=True)
+    settlement = models.JSONField(null=True, blank=True)
+    deposit_settled = models.BooleanField(default=False)
+    legal_stage = models.CharField(max_length=4, blank=True)
+    litigation = models.BooleanField(default=False)
+    closed_at = models.DateTimeField(null=True, blank=True)
+
+
+class ReminderRule(models.Model):
+    code = models.CharField(max_length=24, unique=True)
+    name = models.CharField(max_length=32)
+    lead_days = models.JSONField(default=list)
+    channels = models.JSONField(default=list)
+    roles = models.JSONField(default=list)
+    enabled = models.BooleanField(default=True)
+
+
+class Reminder(models.Model):
+    rule_code = models.CharField(max_length=24)
+    category = models.CharField(max_length=8)
+    ref_type = models.CharField(max_length=16)
+    ref_id = models.CharField(max_length=32)
+    fire_date = models.DateField()
+    title = models.CharField(max_length=200)
+    read = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = [("rule_code", "ref_type", "ref_id", "fire_date")]  # 已读/已发不重复
+
+
+class Document(models.Model):
+    """元数据在 MySQL，文件本体在 MongoDB；签署版唯一，以 SHA-256 留证。"""
+    doc_id = models.CharField(max_length=32, unique=True)
+    contract = models.ForeignKey(Contract, on_delete=models.PROTECT, related_name="documents")
+    name = models.CharField(max_length=200)
+    doc_type = models.CharField(max_length=8)
+    mime = models.CharField(max_length=64)
+    size = models.PositiveIntegerField()
+    version = models.PositiveSmallIntegerField(default=1)
+    signed_flag = models.BooleanField(default=False)
+    file_hash = models.CharField(max_length=64)
+    mongo_ref = models.CharField(max_length=40)
+    keep_years = models.PositiveSmallIntegerField(default=10)  # ≥5，到期只封存不删除
+    upload_by = models.CharField(max_length=64, blank=True)
+    upload_at = models.DateTimeField(auto_now_add=True)

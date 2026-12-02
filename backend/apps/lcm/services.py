@@ -1,0 +1,126 @@
+"""业务服务：序列化、编号生成、幂等、查找。视图只做校验/权限/编排，计算全在 domain/。"""
+import functools
+from datetime import date
+
+from django.db import transaction
+from django.utils import timezone
+from rest_framework.response import Response
+
+from apps.core.errors import ApiError, Conflict
+from apps.core.models import IdempotencyRecord
+
+from .models import Contract
+
+
+def n(x):
+    """金额/数值输出为 JSON number（DB 内部始终 Decimal，输出才转换）。"""
+    return None if x is None else float(x)
+
+
+def d(x):
+    return x.isoformat() if x else None
+
+
+def mask_account(tail):
+    return f"**** **** {tail}" if tail else None
+
+
+def get_contract(ident) -> Contract:
+    qs = Contract.objects.select_related("tenant", "agent")
+    c = qs.filter(contract_no=ident).first()
+    if not c and str(ident).isdigit():
+        c = qs.filter(pk=int(ident)).first()
+    if not c:
+        raise ApiError("NOT_FOUND", "合同不存在", 404)
+    return c
+
+
+def next_no(model, field, prefix):
+    year = timezone.now().year
+    cnt = model.objects.filter(**{f"{field}__startswith": f"{prefix}{year}-"}).count() + 1
+    return f"{prefix}{year}-{cnt:03d}"
+
+
+def contract_item(c: Contract):
+    units = list(c.units.select_related("unit").all())
+    return {
+        "contract_id": c.id, "contract_no": c.contract_no, "tenant": c.tenant.name, "tenant_base": c.tenant.tenant_base or c.tenant.name,
+        "unit_summary": "、".join(u.unit.unit_id for u in units[:3]), "area": n(c.area),
+        "monthly_rent": n(c.monthly_rent), "rent_start": d(c.rent_start), "end_date": d(c.end_date),
+        "lc": c.lc, "concession_rate": n(c.concession_rate), "ner": n(c.ner),
+        "outstanding": n(sum((r.amount - r.received for r in c.receivables.filter(void=False)), 0)),
+    }
+
+
+def contract_detail(c: Contract):
+    base = contract_item(c)
+    base.update({
+        "tenant_id": c.tenant.tenant_id, "agent_id": c.agent.agent_id if c.agent else None,
+        "sign_date": d(c.sign_date), "effective_date": d(c.effective_date), "delivery_date": d(c.delivery_date),
+        "acceptance_date": d(c.acceptance_date), "fit_out_from": d(c.fit_out_from), "fit_out_to": d(c.fit_out_to),
+        "free_start": d(c.free_start), "free_end": d(c.free_end), "start_date": d(c.free_start or c.rent_start),
+        "vacate_date": d(c.vacate_date), "prev_lc": c.prev_lc or None,
+        "price_day": n(c.price_day), "quarterly_rent": n(c.quarterly_rent),
+        "escalation": n(c.escalation_rate), "escalation_base": c.escalation_base,
+        "deposit_months": n(c.deposit_months), "deposit_amount": n(c.deposit_amount), "pay_terms": c.pay_terms,
+        "rent_free_mode": c.rent_free_mode, "rent_free_clawback": c.rent_free_clawback,
+        "tax_included": c.tax_included, "tax_point": n(c.tax_point), "account_no": mask_account(c.account_tail),
+        "sign_mode": c.sign_mode, "sign_status": c.sign_status, "contract_type": c.contract_type,
+        "template_version": c.template_version, "notice_address": c.notice_address,
+        "renew_notice_days": c.renew_notice_days, "risk_level": c.risk_level,
+        "rent_concessions": c.rent_concessions, "remark": c.remark,
+        "receivable": n(sum((r.amount for r in c.receivables.filter(void=False)), 0)),
+        "received": n(sum((r.received for r in c.receivables.filter(void=False)), 0)),
+    })
+    return base
+
+
+def receivable_item(r):
+    overdue = max((timezone.localdate() - r.due_date).days - r.grace_days, 0) if r.amount - r.received > 0 else 0
+    from domain.reminder_engine import dunning_level
+
+    if r.received >= r.amount:
+        st = "paid"
+    elif overdue > 0:
+        st = "overdue"
+    elif r.received > 0:
+        st = "partial"
+    else:
+        st = "pending"
+    return {"bill_no": r.bill_no, "contract_id": r.contract.contract_no, "tenant": r.contract.tenant.name,
+            "period_from": d(r.period_from), "period_to": d(r.period_to), "due_date": d(r.due_date),
+            "grace_days": r.grace_days, "cat": r.cat, "amount": n(r.amount), "received": n(r.received),
+            "outstanding": n(r.amount - r.received), "paid_date": d(r.paid_date), "tax_point": n(r.tax_point),
+            "account_id": mask_account(r.account_tail), "bill_status": st, "dunning_level": dunning_level(overdue),
+            "invoice_no": r.invoice_no, "overdue_days": overdue}
+
+
+def paginate(request, qs_or_list, mapper):
+    q = request.query_params
+    page, size = max(int(q.get("page", 1)), 1), min(max(int(q.get("page_size", 20)), 1), 200)
+    items = list(qs_or_list)
+    total = len(items)
+    return {"items": [mapper(x) for x in items[(page - 1) * size: page * size]], "total": total,
+            "page": page, "page_size": size}
+
+
+def idempotent(fn):
+    """写接口支持 Idempotency-Key：同 key + 同用户 + 同路径，重复提交返回首次结果。"""
+
+    @functools.wraps(fn)
+    def wrapper(self, request, *a, **kw):
+        key = request.META.get("HTTP_IDEMPOTENCY_KEY")
+        if not key:
+            return fn(self, request, *a, **kw)
+        with transaction.atomic():
+            rec = IdempotencyRecord.objects.select_for_update().filter(
+                key=key, user_id=request.user.id, path=request.path).first()
+            if rec:
+                return Response(rec.response, status=rec.status_code)
+            resp = fn(self, request, *a, **kw)
+            if 200 <= resp.status_code < 300:
+                IdempotencyRecord.objects.create(key=key, user_id=request.user.id, path=request.path,
+                                                 status_code=resp.status_code, response=resp.data)
+            return resp
+
+    return wrapper

@@ -1,0 +1,116 @@
+# 生产环境（NAS）。数据库与应用均不发布宿主机端口；对外唯一入口是 cloudflared 的出站隧道。
+# 用法：  docker compose --env-file env/prod.env -f docker-compose.prod.yml up -d
+name: rental-prod
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  mysql:
+    <<: *restart
+    image: mysql:8.4
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--log-bin=mysql-bin", "--binlog-expire-logs-seconds=1209600"]
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DB}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+    volumes:
+      - ${DATA_DIR}/mysql:/var/lib/mysql
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  mongo:
+    <<: *restart
+    image: mongo:7
+    command: ["--auth"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD}
+    volumes:
+      - ${DATA_DIR}/mongo:/data/db
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "-u", "${MONGO_USER}", "-p", "${MONGO_PASSWORD}", "--eval", "db.adminCommand('ping').ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    <<: *restart
+    image: ${REGISTRY}/rental-lcm-backend:${IMAGE_TAG}
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.prod
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
+      DJANGO_ALLOWED_HOSTS: ${PUBLIC_HOST},web
+      MYSQL_HOST: mysql
+      MYSQL_DB: ${MYSQL_DB}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MONGO_URL: mongodb://${MONGO_USER}:${MONGO_PASSWORD}@mongo:27017/?authSource=admin
+      SESSION_TTL_HOURS: "12"
+    depends_on:
+      mysql: {condition: service_healthy}
+      mongo: {condition: service_healthy}
+    networks: [app]
+    # 迁移在升级时由 scripts/deploy.sh 显式执行，不在启动时自动跑（避免并发迁移）
+
+  scheduler:
+    <<: *restart
+    image: ${REGISTRY}/rental-lcm-backend:${IMAGE_TAG}
+    # 每日 08:00 提醒扫描（容器时区 Asia/Shanghai）
+    command: ["python", "manage.py", "run_reminder_scan", "--loop"]
+    environment:
+      TZ: Asia/Shanghai
+      DJANGO_SETTINGS_MODULE: config.settings.prod
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
+      DJANGO_ALLOWED_HOSTS: ${PUBLIC_HOST}
+      MYSQL_HOST: mysql
+      MYSQL_DB: ${MYSQL_DB}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MONGO_URL: mongodb://${MONGO_USER}:${MONGO_PASSWORD}@mongo:27017/?authSource=admin
+    depends_on: [backend]
+    networks: [app]
+
+  web:
+    <<: *restart
+    image: ${REGISTRY}/rental-lcm-web:${IMAGE_TAG}
+    depends_on: [backend]
+    networks: [app]
+    # 不发布端口：只有 cloudflared 能访问
+
+  cloudflared:
+    <<: *restart
+    image: cloudflare/cloudflared:2024.12.2
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on: [web]
+    networks: [app]
+
+  backup:
+    <<: *restart
+    build: ./backup
+    environment:
+      TZ: Asia/Shanghai
+      MYSQL_HOST: mysql
+      MYSQL_DB: ${MYSQL_DB}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MONGO_URL: mongodb://${MONGO_USER}:${MONGO_PASSWORD}@mongo:27017/?authSource=admin
+      BACKUP_RETAIN: "100"
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT}
+    volumes:
+      - ${BACKUP_DIR}:/backups
+    depends_on:
+      mysql: {condition: service_healthy}
+      mongo: {condition: service_healthy}
+    networks: [app]
+
+networks:
+  app:
+    {}  # cloudflared 需出站访问 Cloudflare；其余服务不发布任何宿主机端口

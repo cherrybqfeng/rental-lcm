@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+dist/
+*.sqlite3
+.env
+# 部署口令/令牌：绝不入库
+deploy/env/*.env
+!deploy/env/*.env.example
+*.age
+age-key*.txt
+.DS_Store
