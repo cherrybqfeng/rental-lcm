@@ -255,3 +255,18 @@ def test_reminder_scan_dedup(client_for, seed_units):
     n1 = run_scan(today)
     assert n1 >= 1
     assert run_scan(today) == 0  # 同规则/对象/日期不重复
+
+
+def test_list_shapes_used_by_frontend_binding(client_for, seed_units):
+    """前端绑定依赖的字段：合同摘要 by_lc、客户 contract_count/outstanding、台账 totals。"""
+    admin = client_for("系统管理员", "adm_bind")
+    units, t = seed_units
+    no = make_leasing(admin, t, units)
+    admin.post(f"/api/v1/contracts/{no}/payment-plan")
+    c = admin.get("/api/v1/contracts").data
+    assert c["summary"]["by_lc"] == {"leasing": 1}
+    ten = admin.get("/api/v1/tenants").data["items"][0]
+    assert ten["contract_count"] == 1 and ten["outstanding"] > 0
+    led = admin.get("/api/v1/receivables").data
+    assert round(led["totals"]["outstanding"], 2) == round(ten["outstanding"], 2)
+    assert {"bill_status", "overdue_days", "cat"} <= set(led["items"][0])

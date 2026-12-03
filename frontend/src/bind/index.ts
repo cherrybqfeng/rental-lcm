@@ -2,6 +2,9 @@
 // 画面 DOM 由 fidelity.test.ts 守护；本层只在运行时、登录成功后改写文本与表格行。
 import { api, ApiError, token } from '../api/client'
 import { renderContracts } from './contracts'
+import { renderTenants } from './tenants'
+import { renderLedger } from './ledger'
+import { renderReminders } from './reminders'
 
 function toast(msg: string) {
   let t = document.getElementById('bindToast')
@@ -41,9 +44,42 @@ export async function loadContracts(root: ParentNode = document) {
   renderContracts(root, await api('/contracts?page_size=200'))
 }
 
+export async function loadTenants(root: ParentNode = document) {
+  renderTenants(root, await api('/tenants?page_size=200'))
+}
+
+export async function loadLedger(root: ParentNode = document) {
+  renderLedger(root, await api('/receivables?page_size=200'))
+}
+
+export async function loadReminders(root: ParentNode = document) {
+  const [rules, msgs] = await Promise.all([api('/reminders/rules'), api('/reminders?page_size=100')])
+  renderReminders(root, rules, msgs)
+  document.querySelectorAll('.side .nav .bdg').forEach((b) => (b.textContent = String(msgs.unread)))
+}
+
+/** 提醒页按钮：全部已读 / 手动扫描（原型脚本只做演示，这里补真实调用，随后刷新） */
+function bindReminderActions(root: ParentNode = document) {
+  const btns = root.querySelectorAll<HTMLButtonElement>('#sc-reminder .pagehead .acts button')
+  const run = (b: HTMLButtonElement | undefined, path: string, ok: string) =>
+    b?.addEventListener('click', async () => {
+      if (!token.get()) return
+      try {
+        await api(path, { method: 'POST' })
+        await loadReminders(root)
+        toast(ok)
+      } catch (err) {
+        toast(err instanceof ApiError ? err.message : '网络错误，请稍后重试')
+      }
+    })
+  run(btns[0], '/reminders/scan', '扫描完成')
+  run(btns[1], '/reminders/read-all', '已全部标为已读')
+}
+
 async function afterLogin(user: any) {
   setMe(user)
-  await Promise.allSettled([loadContracts(), refreshBadge()])
+  // 单个模块失败（如无权限）不影响其他模块；403 时该画面保留原样
+  await Promise.allSettled([loadContracts(), loadTenants(), loadLedger(), loadReminders()])
   show('contracts')
 }
 
@@ -97,6 +133,7 @@ export function bindLogin(root: ParentNode = document) {
 
 export async function initBinding() {
   bindLogin()
+  bindReminderActions()
   if (token.get()) {
     try {
       const me = await api('/auth/me')

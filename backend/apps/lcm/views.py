@@ -322,7 +322,11 @@ class TenantsView(APIView):
             qs = qs.filter(name__icontains=q["keyword"])
         if q.get("credit_level"):
             qs = qs.filter(credit_level=q["credit_level"])
-        return Response(paginate(request, qs, tenant_item))
+        def item(t):
+            out = sum((r.amount - r.received for r in Receivable.objects.filter(contract__tenant=t, void=False)), D(0))
+            return {**tenant_item(t), "contract_count": Contract.objects.filter(tenant=t).count(), "outstanding": n(out)}
+
+        return Response(paginate(request, qs, item))
 
     @transaction.atomic
     def post(self, request):
