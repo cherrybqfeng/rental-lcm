@@ -6,6 +6,10 @@ from apps.core.errors import ApiError
 from .rbac import LEVEL_RANK
 
 
+# 须改密期间仅放行：改密、查看自己、退出
+CHANGE_PW_OK = ("/auth/password", "/auth/me", "/auth/logout")
+
+
 class RBACPermission(BasePermission):
     """服务端强制：视图声明 perm_map = {'GET': 'contract.view', 'POST': 'contract.create'}。
     读方法需 ≥ read，写方法需 full；POST 但语义只读（如试算）用 read_only_methods 声明。
@@ -15,6 +19,8 @@ class RBACPermission(BasePermission):
         user = request.user
         if not user or not user.is_authenticated:
             return False
+        if user.must_change_password and not request.path.rstrip("/").endswith(CHANGE_PW_OK):
+            raise ApiError("PASSWORD_CHANGE_REQUIRED", "首次登录须先修改口令", 403)
         if getattr(request, "audience", "web") == "mp" and not getattr(view, "mp_allowed", False):
             self._deny(request, "小程序令牌无权访问该接口")
         pm = getattr(view, "perm_map", None)

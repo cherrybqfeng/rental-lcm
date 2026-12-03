@@ -45,6 +45,7 @@ describe('画面绑定', () => {
     expect(document.querySelector('#sc-contracts .pagehead .sub')!.textContent)
       .toBe('在租 1 · 已到期 1 · 退租中 0 · 已终止 0 ｜ 面积合计 23,930 ㎡')
     expect(document.querySelector('#sc-contracts .filters span[style*="margin-left:auto"]')!.textContent).toBe('共 2 条')
+    expect(document.getElementById('sc-contracts')!.textContent).not.toContain('131')
   })
 
   it('登录失败：显示服务端错误，不保存令牌', async () => {

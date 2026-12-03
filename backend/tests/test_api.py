@@ -270,3 +270,44 @@ def test_list_shapes_used_by_frontend_binding(client_for, seed_units):
     led = admin.get("/api/v1/receivables").data
     assert round(led["totals"]["outstanding"], 2) == round(ten["outstanding"], 2)
     assert {"bill_status", "overdue_days", "cat"} <= set(led["items"][0])
+
+
+def test_overdue_reminder_catches_up_missed_milestones(client_for, seed_units):
+    """错过精确节点日（如停机）时，下次扫描补发已达最高节点；同节点不重复。"""
+    from apps.lcm.views import run_scan
+
+    admin = client_for("系统管理员", "adm_od")
+    units, t = seed_units
+    no = make_leasing(admin, t, units)
+    admin.post(f"/api/v1/contracts/{no}/payment-plan")
+    first = Contract.objects.get(contract_no=no).receivables.filter(void=False).order_by("due_date").first()
+    today = first.due_date + timedelta(days=20 + first.grace_days)  # 逾期 20 日：已过 1、15 日节点，未到 30
+    assert run_scan(today) == 1
+    assert run_scan(today + timedelta(days=1)) == 0  # 同节点（15）不重复
+    assert run_scan(first.due_date + timedelta(days=31 + first.grace_days)) >= 1  # 到 30 日节点再发
+
+
+def test_must_change_password_blocks_everything_but_change(client_for):
+    from apps.accounts.models import User
+
+    c = client_for("系统管理员", "adm_pw")
+    User.objects.filter(username="adm_pw").update(must_change_password=True)
+    r = c.get("/api/v1/contracts")
+    assert r.status_code == 403 and r.data["code"] == "PASSWORD_CHANGE_REQUIRED"
+    assert c.get("/api/v1/auth/me").status_code == 200
+    assert c.post("/api/v1/auth/password", {"old_password": "Passw0rd1", "new_password": "NewPassw0rd2"}, format="json").status_code == 204
+    assert c.get("/api/v1/contracts").status_code == 200
+
+
+def test_contract_quote_matches_standalone_calc(client_for, seed_units):
+    """创建合同存下的 NER / 让利率须与试算接口（向导实时测算）同口径。"""
+    admin = client_for("系统管理员", "adm_q")
+    units, t = seed_units
+    p = contract_payload(t, units)
+    p["rent_concessions"] = [{"kind": "免租", "months": 2}]
+    created = admin.post("/api/v1/contracts", p, format="json").data
+    q = admin.post("/api/v1/quotes/calc", {"area": 168, "list_price": created["price_day"], "rent_start": p["rent_start"],
+                                          "end_date": p["end_date"], "escalation": p["escalation_rate"],
+                                          "concessions": [{"kind": "免租", "months": 2}]}, format="json").data
+    assert round(created["ner"], 4) == round(q["ner"], 4)
+    assert round(created["concession_rate"], 4) == round(q["concession_rate"], 4)

@@ -37,6 +37,7 @@ export function renderExits(root: ParentNode, items: Any[], goScene: (scene: str
   })
   bar.querySelectorAll('.chip').forEach((c) => c.remove())
   chips.forEach((c) => bar.insertBefore(c, tip ?? null))
-  if (tip) tip.textContent = active[0] ? exitTip(active[0]) : '当前没有进行中的退租单'
   if (chips[0]) chips[0].classList.add('on')
+  if (active[0]) goScene(REASON[active[0].reason]) // 面板与高亮的 chip 同步（原型默认显示「违约清退」）
+  if (tip) tip.textContent = active[0] ? exitTip(active[0]) : '当前没有进行中的退租单'
 }

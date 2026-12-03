@@ -21,4 +21,12 @@ docs/       DEPLOY.md（部署手册）· ARCHITECTURE.md（决策与已知缺�
 cd backend;  python -m venv .venv; .venv\Scripts\pip install -r requirements\test.txt; .venv\Scripts\python -m pytest
 cd frontend; npm ci; npm test; npm run build
 ```
-部署见 [docs/DEPLOY.md](docs/DEPLOY.md)；设计决策与**尚未完成的部分**见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+本机联调（无 Docker：SQLite + mongomock）：
+```powershell
+cd backend; $env:DJANGO_SETTINGS_MODULE='config.settings.local'
+.venv\Scripts\python manage.py migrate
+$env:ADMIN_USERNAME='admin'; $env:ADMIN_INITIAL_PASSWORD='<自拟>'; .venv\Scripts\python manage.py seed_rbac --admin
+.venv\Scripts\python manage.py seed_demo      # 仅 DEBUG；演示数据
+.venv\Scripts\python manage.py runserver 127.0.0.1:8000   # 另开终端：cd frontend; npm run dev
+```
+验收记录见 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)。部署见 [docs/DEPLOY.md](docs/DEPLOY.md)；设计决策与**尚未完成的部分**见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。

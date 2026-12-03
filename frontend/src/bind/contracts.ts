@@ -81,4 +81,8 @@ export function renderContracts(
   }
   const cnt = sc.querySelector('.filters span[style*="margin-left:auto"]')
   if (cnt) cnt.textContent = `共 ${data.total} 条`
+  // 表尾分页文案（原型为「共 131 条 ＜ 1 2 3 … 22 ＞」）：一页取全，只保留真实总数
+  sc.querySelectorAll('span').forEach((e) => {
+    if (e.children.length === 0 && /^共 [\d,]+ 条\s*＜/.test(e.textContent ?? '')) e.textContent = `共 ${data.total} 条`
+  })
 }

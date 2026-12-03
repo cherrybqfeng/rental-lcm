@@ -142,7 +142,7 @@ function bindCommissionActions(root: ParentNode = document) {
     if (act === 'settle' && !window.confirm(`确认结算 ${c.settle_no}：${fmtMoney(c.outstanding)}？`)) return
     try {
       await api(`/commissions/${encodeURIComponent(c.settle_no)}/${act}`, { method: 'POST', body: act === 'settle' ? { amount: c.outstanding } : {} })
-      await loadCommission(root, c.contract_id)
+      await Promise.allSettled([loadCommission(root, c.contract_id), loadAgents(root)])
       toast(act === 'confirm' ? '已确认计提' : '已记录结算')
     } catch (err) { toast(err instanceof ApiError ? err.message : '网络错误，请稍后重试') }
   })
@@ -151,7 +151,7 @@ function bindCommissionActions(root: ParentNode = document) {
     if (!todo.length) return toast('没有待确认的计提单')
     if (!window.confirm(`确认全部 ${todo.length} 张待确认计提单？`)) return
     const rs = await Promise.allSettled(todo.map((c) => api(`/commissions/${encodeURIComponent(c.settle_no)}/confirm`, { method: 'POST', body: {} })))
-    await loadCommission(root)
+    await Promise.allSettled([loadCommission(root), loadAgents(root)])
     const bad = rs.filter((r) => r.status === 'rejected').length
     toast(bad ? `已确认 ${rs.length - bad} 张，${bad} 张失败` : `已确认 ${rs.length} 张`)
   })
@@ -189,6 +189,10 @@ async function afterLogin(user: any) {
 }
 
 /** 登录画面：账号/口令框保持原型外观（div.v），运行时变为可编辑；口令以圆点显示、明文只在内存。 */
+let enterChangePassword: (() => void) | null = null
+
+/** 登录画面：账号/口令框保持原型外观（div.v），运行时变为可编辑；口令以圆点显示、明文只在内存。
+ *  首次登录（must_change_password）时复用同一组框改为「原口令 / 新口令」，改密成功后进入系统。 */
 export function bindLogin(root: ParentNode = document) {
   const sc = root.querySelector('#sc-login')
   if (!sc) return
@@ -196,39 +200,83 @@ export function bindLogin(root: ParentNode = document) {
   const [acct, pwd] = [vs[0], vs[1]]
   const btn = sc.querySelector<HTMLButtonElement>('button.btn-p')
   if (!acct || !pwd || !btn) return
+  const labels = sc.querySelectorAll<HTMLElement>('.fld label')
+  const title = sc.querySelector<HTMLElement>('div[style*="font-size:16px"]')
+  // 清空后空 div 会塌陷：按原型文字态的高度撑住，保证外观不变
+  const h = Math.max(acct.offsetHeight, pwd.offsetHeight)
+  if (h > 0) acct.style.minHeight = pwd.style.minHeight = `${h}px`
   acct.textContent = ''
   pwd.textContent = ''
-  acct.contentEditable = 'plaintext-only'
-  acct.spellcheck = false
+  let mode: 'login' | 'change' = 'login'
+  let pendingUser: any = null
   let secret = ''
+  let secret1 = '' // 改密模式下的原口令（第一个框）
+  const mask = (el: HTMLElement, v: string) => (el.textContent = '•'.repeat(v.length))
+  const setAcctEditable = () => { acct.contentEditable = 'plaintext-only'; acct.spellcheck = false }
+  setAcctEditable()
   pwd.tabIndex = 0
+  acct.tabIndex = 0
+  const feed = (el: HTMLElement, get: () => string, set: (v: string) => void, e: KeyboardEvent) => {
+    if (e.key === 'Backspace') set(get().slice(0, -1))
+    else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) set(get() + e.key)
+    else return false
+    mask(el, get())
+    e.preventDefault()
+    return true
+  }
   pwd.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') return void btn.click()
-    if (e.key === 'Backspace') secret = secret.slice(0, -1)
-    else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) secret += e.key
-    else return
-    pwd.textContent = '•'.repeat(secret.length)
-    e.preventDefault()
+    feed(pwd, () => secret, (v) => (secret = v), e)
   })
-  pwd.addEventListener('paste', (e) => {
-    secret += e.clipboardData?.getData('text') ?? ''
-    pwd.textContent = '•'.repeat(secret.length)
-    e.preventDefault()
+  pwd.addEventListener('paste', (e) => { secret += e.clipboardData?.getData('text') ?? ''; mask(pwd, secret); e.preventDefault() })
+  acct.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); return void pwd.focus() }
+    if (mode === 'change') feed(acct, () => secret1, (v) => (secret1 = v), e)
   })
-  acct.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), pwd.focus()))
+  const reset = () => { secret = ''; secret1 = ''; pwd.textContent = ''; acct.textContent = '' }
+
+  enterChangePassword = () => {
+    mode = 'change'
+    reset()
+    acct.contentEditable = 'inherit'
+    if (labels[0]) labels[0].textContent = '原口令'
+    if (labels[1]) labels[1].textContent = '新口令（≥8 位，含字母与数字）'
+    if (title) title.textContent = '首次登录：请修改口令'
+    btn.textContent = '修 改'
+    show('login')
+    acct.focus()
+  }
+
   btn.addEventListener('click', async () => {
-    const username = (acct.textContent ?? '').trim()
-    if (!username || !secret) return toast('请输入账号与口令')
     btn.disabled = true
     try {
-      const r = await api('/auth/login', { method: 'POST', body: { username, password: secret } })
-      token.set(r.token)
-      secret = ''
-      pwd.textContent = ''
-      await afterLogin(r.user)
+      if (mode === 'login') {
+        const username = (acct.textContent ?? '').trim()
+        if (!username || !secret) return toast('请输入账号与口令')
+        const r = await api('/auth/login', { method: 'POST', body: { username, password: secret } })
+        token.set(r.token)
+        secret = ''
+        pwd.textContent = ''
+        if (r.user?.must_change_password) { pendingUser = r.user; return enterChangePassword?.() }
+        await afterLogin(r.user)
+      } else {
+        if (!secret1 || !secret) return toast('请输入原口令与新口令')
+        await api('/auth/password', { method: 'POST', body: { old_password: secret1, new_password: secret } })
+        reset()
+        mode = 'login'
+        if (labels[0]) labels[0].textContent = '账号'
+        if (labels[1]) labels[1].textContent = '口令'
+        if (title) title.textContent = '账号登录'
+        btn.textContent = '登 录'
+        setAcctEditable()
+        toast('口令已修改，请重新登录')
+        token.clear() // 改密会使其他会话失效；统一重新登录
+        pendingUser = null
+      }
     } catch (err) {
       secret = ''
       pwd.textContent = ''
+      if (mode === 'change') { secret1 = ''; acct.textContent = '' }
       toast(err instanceof ApiError ? err.message : '网络错误，请稍后重试')
     } finally {
       btn.disabled = false
@@ -244,6 +292,7 @@ export async function initBinding() {
   if (token.get()) {
     try {
       const me = await api('/auth/me')
+      if (me.user?.must_change_password) return enterChangePassword?.()
       await afterLogin(me.user)
     } catch {
       token.clear()

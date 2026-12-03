@@ -110,7 +110,7 @@ class ContractsView(APIView):
             price = D(str(b["monthly_rent"])) * 12 / 365 / area
         esc = D(str(b.get("escalation_rate") or 0))
         concessions = b.get("rent_concessions") or []
-        quote = calc_quote(area, price, free_start or rent_start, end, esc, concessions=_concessions(concessions))
+        quote = calc_quote(area, price, rent_start, end, esc, concessions=_concessions(concessions))
         deposit_months = D(str(b.get("deposit_months", 3)))
         if not 0 <= deposit_months <= 6:
             raise Invalid("deposit_months 范围 0–6")
@@ -810,8 +810,12 @@ def run_scan(today=None):
         for b in Receivable.objects.filter(void=False, due_date__lt=today).select_related("contract__tenant"):
             if b.received < b.amount:
                 od = (today - b.due_date).days - b.grace_days
-                if od in r.lead_days:
-                    emit("OVERDUE", "逾期", "bill", b.bill_no, f"{b.contract.tenant.name} 逾期 {od} 日 → {rem.dunning_level(od)}")
+                # 补跑：错过精确节点日（停机 / 新导入 / 迟核销）也要提醒——取已到达的最高节点，每个节点只发一次
+                reached = [m for m in r.lead_days if m <= od]
+                if reached:
+                    key = f"{b.bill_no}#{max(reached)}"
+                    if not Reminder.objects.filter(rule_code="OVERDUE", ref_type="bill", ref_id=key).exists():
+                        emit("OVERDUE", "逾期", "bill", key, f"{b.contract.tenant.name} 逾期 {od} 日 → {rem.dunning_level(od)}")
     return created
 
 

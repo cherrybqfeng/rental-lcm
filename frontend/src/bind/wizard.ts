@@ -114,7 +114,8 @@ export function bindWizard(root: ParentNode, onCreated: (no: string) => void, no
     dlSet(card, '类型 / 信用代码', t ? `${t.tenant_type} · ${v(t.credit_code || t.id_no)}` : '—')
     dlSet(card, '法定代表人', v(t?.legal_rep))
     dlSet(card, '行业', v(t?.industry))
-    dlSet(card, '准入结论', v(t?.kyc_status), t ? [t.blacklist_flag ? '黑名单' : '可签约', t.blacklist_flag ? 'b-bad' : 'b-ok'] : undefined)
+    const canSign = !!t && !t.blacklist_flag && t.kyc_status === '通过'
+    dlSet(card, '准入结论', v(t?.kyc_status), t ? [t.blacklist_flag ? '黑名单' : canSign ? '可签约' : '不可签约', canSign ? 'b-ok' : 'b-bad'] : undefined)
     dlSet(card, '获客渠道', v(t?.source_channel))
     dlSet(card, '首次签约日', v(t?.first_sign_date))
     card.querySelector('h4')!.textContent = `联系人（${t?.contact ? 1 : 0}）`

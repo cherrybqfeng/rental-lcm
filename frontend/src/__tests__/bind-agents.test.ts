@@ -112,6 +112,7 @@ describe('退租', () => {
     expect(chips.length).toBe(2)
     expect(chips[0].textContent).toBe('提前退租　TZ-1')
     expect(chips[0].classList.contains('on')).toBe(true)
+    expect(go).toHaveBeenCalledWith('提前退租') // 渲染时即同步首个场景面板
     expect(document.querySelector('#sc-exit .pagehead .sub')!.textContent).toContain('进行中 2 张（提前退租 1 · 到期退租 0 · 违约清退 1）')
     chips[1].click()
     expect(go).toHaveBeenCalledWith('违约清退')
