@@ -4,13 +4,13 @@
 
 | 层 | 技术 |
 |---|---|
-| 前端 | Vue 3 + Vite + TypeScript（UI 逐字取自高保真原型） |
+| 前端 | Vue 3 + Vite + TypeScript（样式沿用高保真原型的组件类；页面为真实可交互的 Web 应用） |
 | 后端 | Python 3.12 · Django 5 · DRF（REST，OpenAPI 见 `docs/spec/openapi.yaml`） |
 | 数据 | MySQL 8（关系/事务）+ MongoDB（合同扫描件） |
 | 部署 | Docker Compose · NAS 内网 · Cloudflare Tunnel（公网网关） |
 
 ```
-frontend/   Vue 前端；screens/ 由原型自动拆分，src/__tests__/fidelity.test.ts 保证与原型一致
+frontend/   Vue 3 单页应用：pages/（各页面）· components/（弹层等）· lib/（纯函数）· stores/ · router.ts（哈希路由 + 登录守卫）
 backend/    Django：domain/（租金/佣金/结算/提醒/状态机 纯函数引擎）、apps/（accounts / core / lcm）
 deploy/     三套环境的 Compose、备份、部署脚本、env 模板
 docs/       DEPLOY.md（部署手册）· ARCHITECTURE.md（决策与已知缺口）· spec/（原型与 OpenAPI 原件）

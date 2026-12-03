@@ -3,8 +3,8 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci
 COPY . .
-# 同时校验：构建前先跑 UI 与原型一致性测试，不一致则构建失败
-RUN npx vitest run && npx vite build
+# 构建前先跑前端测试与类型检查，不通过则构建失败
+RUN npx vitest run && npx vue-tsc --noEmit && npx vite build
 
 FROM nginx:1.27-alpine
 COPY nginx.conf /etc/nginx/conf.d/default.conf

@@ -1,0 +1,74 @@
+// 新建合同向导：状态、优惠解析、校验与提交载荷（纯函数）
+import { isDate, type Any } from './forms'
+
+export interface Concession { kind: string; months?: number; per_sqm?: number; pct?: number }
+
+export interface WizardState {
+  tenant: Any | null
+  units: { unit_id: string; rent_area: number }[]
+  dates: Record<string, string>
+  quarterly: number
+  escalationPct: number
+  escalationBase: string
+  chips: string[]
+  freeMode: string
+}
+
+export const DATE_FIELDS: { key: string; label: string; required: boolean }[] = [
+  { key: 'sign_date', label: '签约日', required: true },
+  { key: 'effective_date', label: '生效日（条件齐备日）', required: true },
+  { key: 'delivery_date', label: '交付日', required: true },
+  { key: 'acceptance_date', label: '验收完成日', required: false },
+  { key: 'fit_out_from', label: '装修期起', required: false },
+  { key: 'fit_out_to', label: '装修期止', required: false },
+  { key: 'free_start', label: '免租期起', required: false },
+  { key: 'free_end', label: '免租期止', required: false },
+  { key: 'rent_start', label: '起租日（= 免租期止 + 1 天）', required: true },
+  { key: 'end_date', label: '到期日（租期最后一日）', required: true },
+]
+
+export const CONCESSION_OPTIONS: { label: string; c: Concession }[] = [
+  { label: '起租免租 3 个月', c: { kind: '免租', months: 3 } },
+  { label: '起租免租 2 个月', c: { kind: '免租', months: 2 } },
+  { label: '装修补贴 150 元/㎡', c: { kind: '装修补贴', per_sqm: 150 } },
+  { label: '年付 97 折', c: { kind: '年付折扣', pct: 0.03 } },
+  { label: '递增冻结', c: { kind: '递增冻结' } },
+  { label: '物业减免', c: { kind: '物业减免' } },
+  { label: '押金减半', c: { kind: '押金减半' } },
+]
+
+export const totalArea = (s: WizardState) => s.units.reduce((a, u) => a + u.rent_area, 0)
+/** 挂牌单价（元/㎡/天）：由季度租金折算，与服务端 monthly_rent → price_day 同口径 */
+export function listPrice(s: WizardState): number {
+  const a = totalArea(s)
+  return a > 0 && s.quarterly > 0 ? ((s.quarterly / 3) * 12) / 365 / a : 0
+}
+
+export function nextDay(date: string): string {
+  return new Date(Date.parse(date + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10)
+}
+
+export function validateWizard(s: WizardState): string[] {
+  const out: string[] = []
+  if (!s.tenant) out.push('请选择客户')
+  else if (s.tenant.blacklist_flag) out.push('黑名单客户不得新建合同')
+  else if (['未查', '拒绝'].includes(s.tenant.kyc_status)) out.push('客户准入未通过')
+  if (!s.units.length) out.push('请选择房号')
+  for (const f of DATE_FIELDS) {
+    const v = (s.dates[f.key] ?? '').trim()
+    if (f.required && !v) out.push(`请填写${f.label.split('（')[0]}`)
+    else if (v && !isDate(v)) out.push(`${f.label.split('（')[0]}格式须为 YYYY-MM-DD`)
+  }
+  if (!(s.quarterly > 0)) out.push('请填写季度租金')
+  return out
+}
+
+export function buildPayload(s: WizardState): Any {
+  const p: Any = {
+    tenant_id: s.tenant?.tenant_id, units: s.units, escalation_rate: s.escalationPct / 100,
+    rent_concessions: s.chips.map((i) => CONCESSION_OPTIONS[Number(i)]?.c).filter(Boolean),
+    monthly_rent: +(s.quarterly / 3).toFixed(2), rent_free_mode: s.freeMode,
+  }
+  for (const f of DATE_FIELDS) if (s.dates[f.key]) p[f.key] = s.dates[f.key]
+  return p
+}

@@ -354,3 +354,24 @@ def test_times_are_shown_in_local_timezone(client_for):
     me = c.get("/api/v1/admin/users").data["items"][0]
     assert me["last_login_at"] is None or me["last_login_at"] == timezone.localtime(
         __import__("apps.accounts.models", fromlist=["User"]).User.objects.get(username=me["username"]).last_login_at).strftime("%Y-%m-%d %H:%M")
+
+
+def test_receipts_unit_status_and_tenant_patch(client_for, seed_units):
+    admin = client_for("系统管理员", "adm_new")
+    units, t = seed_units
+    no = make_leasing(admin, t, units)
+    admin.post(f"/api/v1/contracts/{no}/payment-plan")
+    bill = admin.get(f"/api/v1/contracts/{no}/payment-plan").data["items"][0]["bill_no"]
+    assert admin.post(f"/api/v1/receivables/{bill}/write-off", {"amount": 100, "voucher_no": "TF-9", "remark": "r"}, format="json").status_code == 200
+    rc = admin.get(f"/api/v1/contracts/{no}/receipts").data
+    assert rc["total"] == 100 and rc["items"][0]["voucher_no"] == "TF-9" and rc["items"][0]["bill_no"] == bill
+    # 房源状态：在租不可手改；空置 ↔ 锁定 可改
+    assert admin.patch(f"/api/v1/units/{units[0].unit_id}/status", {"unit_status": "空置"}, format="json").status_code == 409
+    assert admin.patch(f"/api/v1/units/{units[1].unit_id}/status", {"unit_status": "锁定"}, format="json").status_code == 200
+    assert admin.patch(f"/api/v1/units/{units[1].unit_id}/status", {"unit_status": "在租"}, format="json").status_code == 422
+    # 客户编辑：非法等级被拒；黑名单标记生效并拦截新合同
+    assert admin.patch(f"/api/v1/tenants/{t.tenant_id}", {"credit_level": "Z"}, format="json").status_code == 422
+    r = admin.patch(f"/api/v1/tenants/{t.tenant_id}", {"blacklist_flag": True, "credit_level": "C"}, format="json")
+    assert r.status_code == 200 and r.data["blacklist_flag"] is True
+    fin = client_for("财务", "fin_new")
+    assert fin.patch(f"/api/v1/tenants/{t.tenant_id}", {"credit_level": "A"}, format="json").status_code == 403  # 财务无 contract.create

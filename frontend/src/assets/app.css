@@ -1,0 +1,42 @@
+/* 应用外壳：共用侧栏 + 内容区（页面样式沿用 prototype.css 的组件类） */
+body{background:var(--bg)}
+#shell{display:flex;min-height:100vh}
+#shell .side{position:sticky;top:0;height:100vh;width:190px;overflow:auto;background:#fff}
+#shell .content{flex:1;min-width:0}
+.main{max-width:1280px;margin:0 auto;padding:22px 28px 60px}
+a.nav{text-decoration:none}
+a.nav:hover{background:#f2f5fa}
+a.nav.on:hover{background:var(--brand-bg)}
+#shell .side .me{cursor:pointer}
+#shell .side .me .who{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.denied{padding:60px 20px;text-align:center;color:#8a96ad;font-size:13.5px}
+.empty{padding:26px;text-align:center;color:#8a96ad;font-size:12.5px}
+.link{color:var(--brand-dk);cursor:pointer;text-decoration:none}
+.link:hover{text-decoration:underline}
+.row-click{cursor:pointer}
+.row-click:hover td{background:#f7f9fc}
+.pager{display:flex;align-items:center;gap:8px;padding:10px 14px;border-top:1px solid var(--line);font-size:12px;color:#8a96ad}
+.pager .sp{margin-left:auto;display:flex;gap:6px;align-items:center}
+.pager button{border:1px solid #d8dee9;background:#fff;border-radius:6px;padding:2px 10px;cursor:pointer;font:inherit}
+.pager button:disabled{opacity:.4;cursor:default}
+.tabs .t{cursor:pointer}
+.tabpane{display:none}
+.tabpane.on{display:block}
+.inp,.sel{font-family:inherit}
+.btn:disabled{opacity:.55;cursor:default}
+.back{font-size:12px;color:var(--brand-dk);cursor:pointer;margin-bottom:8px;display:inline-block}
+.num-r{text-align:right}
+/* 登录页 */
+.login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg);padding:16px}
+.login-card{width:920px;max-width:100%;background:#fff;border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:var(--shadow);display:flex;min-height:460px}
+.login-card .hero{flex:1;background:linear-gradient(150deg,#2f6bff,#2456c8);color:#fff;padding:44px 38px;display:flex;flex-direction:column;justify-content:center}
+.login-card .form{width:340px;padding:44px 36px;background:#fff}
+.login-card input{width:100%;border:1px solid #dbe3ee;border-radius:7px;padding:9px 10px;font:inherit;margin-top:4px}
+.login-card input:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-bg)}
+@media (max-width:960px){
+  #shell{flex-direction:column}
+  #shell .side{position:static;height:auto;width:auto;flex-direction:row;flex-wrap:wrap}
+  #shell .side .me{display:none}
+  .main{padding:16px}
+  .login-card{flex-direction:column}.login-card .form{width:auto}
+}

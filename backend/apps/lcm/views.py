@@ -233,6 +233,20 @@ class ChangesView(APIView):
                                     "doc_ref": x.doc_ref} for x in c.changes.all()]})
 
 
+class ContractReceiptsView(APIView):
+    """合同的收款记录（核销流水，只读）。"""
+    perm_map = {"GET": "contract.view"}
+
+    def get(self, request, cid):
+        c = get_contract(cid)
+        rows = Receipt.objects.filter(receivable__contract=c).select_related("receivable").order_by("paid_date", "id")
+        return Response({"items": [{"bill_no": r.receivable.bill_no, "period_from": d(r.receivable.period_from),
+                                    "period_to": d(r.receivable.period_to), "cat": r.receivable.cat, "amount": n(r.amount),
+                                    "paid_date": d(r.paid_date), "voucher_no": r.voucher_no, "remark": r.remark,
+                                    "operator": r.operator} for r in rows],
+                         "total": n(sum((r.amount for r in rows), D(0)))})
+
+
 class QuoteCalcView(APIView):
     perm_map = {"POST": "contract.quote"}
     read_only_methods = ("POST",)  # 试算无副作用，只读权限即可
@@ -351,7 +365,7 @@ class TenantsView(APIView):
 
 
 class TenantDetailView(APIView):
-    perm_map = {"GET": "contract.view"}
+    perm_map = {"GET": "contract.view", "PATCH": "contract.create"}
 
     def get(self, request, tid):
         t = Tenant.objects.filter(tenant_id=tid).first()
@@ -362,6 +376,48 @@ class TenantDetailView(APIView):
         body["contacts"] = [{"name": c.name, "role": c.role, "phone": c.phone[:3] + "****" + c.phone[-4:], "is_default": c.is_default}
                             for c in t.contacts.filter(is_valid=True)]
         return Response(body)
+
+    EDITABLE = ("contact", "phone", "email", "industry", "legal_rep", "source_channel", "credit_level", "kyc_status", "blacklist_flag")
+
+    @transaction.atomic
+    def patch(self, request, tid):
+        t = Tenant.objects.select_for_update().filter(tenant_id=tid).first()
+        if not t:
+            raise ApiError("NOT_FOUND", "客户不存在", 404)
+        b = request.data
+        if "credit_level" in b and b["credit_level"] not in ("A", "B", "C"):
+            raise Invalid("信用等级须为 A / B / C")
+        if "kyc_status" in b and b["kyc_status"] not in ("未查", "通过", "有条件通过", "拒绝"):
+            raise Invalid("准入结论非法")
+        changes = {}
+        for f in self.EDITABLE:
+            if f in b and getattr(t, f) != b[f]:
+                changes[f] = [getattr(t, f), b[f]]
+                setattr(t, f, b[f])
+        t.save()
+        audit(request, "修改", "tenant", t.tenant_id, before_after=changes)
+        return Response(tenant_item(t))
+
+
+class UnitStatusView(APIView):
+    """房源状态手工调整：仅 空置 / 锁定 / 整备中 之间切换；在租与退租中由合同流程驱动，不可手改。"""
+    perm_map = {"PATCH": "unit.manage"}
+
+    @transaction.atomic
+    def patch(self, request, unit_id):
+        u = Unit.objects.select_for_update().filter(unit_id=unit_id, is_deleted=False).first()
+        if not u:
+            raise ApiError("NOT_FOUND", "房源不存在", 404)
+        to = request.data.get("unit_status")
+        if to not in ("空置", "锁定", "整备中"):
+            raise Invalid("unit_status 须为 空置 / 锁定 / 整备中")
+        if u.unit_status in ("在租", "退租中"):
+            raise Conflict(f"房源当前为「{u.unit_status}」，状态由合同 / 退租流程驱动，不可手改")
+        before = u.unit_status
+        u.unit_status = to
+        u.save(update_fields=["unit_status"])
+        audit(request, "修改", "unit", u.unit_id, before_after={"unit_status": [before, to]}, note=request.data.get("reason", ""))
+        return Response({"unit_id": u.unit_id, "unit_status": u.unit_status})
 
 
 class UnitsView(APIView):
