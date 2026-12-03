@@ -668,7 +668,8 @@ class ExitDepositView(APIView):
         e.acceptance_date = _date(request.data["acceptance_date"], "acceptance_date")
         e.deposit_settled = True
         e.save()
-        audit(request, "修改", "exit", e.no, note="押金结算")
+        detail = "；".join(f"{i.get('item', '?')} {i.get('amount', '?')}（依据 {i['basis']}）" for i in items)
+        audit(request, "修改", "exit", e.no, note="押金结算" + (f"，扣项：{detail}" if detail else "，无扣项"))
         return Response(_exit_item(e))
 
 

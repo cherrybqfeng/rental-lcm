@@ -2,6 +2,7 @@
 // 弹层 DOM 不动，只改写其内容；覆盖原型的全局 openPay / payAlloc / savePay（弹层里的内联 onclick 调的就是它们）。
 import { api, ApiError } from '../api/client'
 import { fmtMoney } from './contracts'
+import { todayLocal } from './dates'
 
 type Any = Record<string, any>
 export interface PayBill {
@@ -120,7 +121,7 @@ export function bindPayments(onSaved: () => Promise<void>, notify: (m: string) =
     if (!bills.length) return notify('台账尚未加载，请先登录')
     document.getElementById('payTitle')!.textContent = '登记收款'
     document.getElementById('paySub')!.textContent = '登记到账金额并核销对应应收账单 · 一笔记账可拆多笔核销'
-    $('payDate').value = new Date().toISOString().slice(0, 10)
+    $('payDate').value = todayLocal()
     const b = billNo ? bills.find((x) => x.bill_no === billNo) : undefined
     $('payAmount').value = b ? b.outstanding.toFixed(2) : ''
     $('payVoucher').value = ''

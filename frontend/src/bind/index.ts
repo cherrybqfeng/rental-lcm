@@ -12,6 +12,7 @@ import { renderAgents } from './agents'
 import { renderCommission, actionOf } from './commission'
 import { renderExits } from './exits'
 import { bindExitActions } from './exitActions'
+import { openForm } from './form'
 import { fmtMoney } from './contracts'
 
 function toast(msg: string) {
@@ -48,8 +49,12 @@ async function refreshBadge() {
   document.querySelectorAll('.side .nav .bdg').forEach((b) => (b.textContent = String(r.unread)))
 }
 
+let contractsCache: any[] = []
+
 export async function loadContracts(root: ParentNode = document) {
-  renderContracts(root, await api('/contracts?page_size=200'))
+  const data = await api('/contracts?page_size=200')
+  contractsCache = data.items
+  renderContracts(root, data)
 }
 
 export async function loadDetail(no: string, root: ParentNode = document) {
@@ -191,7 +196,8 @@ export async function loadExits(root: ParentNode = document) {
 /** 退租办理动作：发起 / 测算 / 押金 / 完成当前步 / 完结 / 取消；办完刷新退租页与合同目录 */
 function bindExits(root: ParentNode = document) {
   exitCtl = bindExitActions(root, {
-    prompt: (m, def) => window.prompt(m, def),
+    form: openForm,
+    contracts: () => contractsCache.filter((c) => ['leasing', 'amended', 'expired'].includes(c.lc)),
     confirm: (m) => window.confirm(m),
     notify: toast,
     reload: async () => { await Promise.allSettled([loadExits(root), loadContracts(root)]) },

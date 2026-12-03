@@ -311,3 +311,19 @@ def test_contract_quote_matches_standalone_calc(client_for, seed_units):
                                           "concessions": [{"kind": "免租", "months": 2}]}, format="json").data
     assert round(created["ner"], 4) == round(q["ner"], 4)
     assert round(created["concession_rate"], 4) == round(q["concession_rate"], 4)
+
+
+def test_deposit_settlement_requires_basis_and_records_items(client_for, seed_units):
+    from apps.core.models import AuditLog
+
+    admin = client_for("系统管理员", "adm_dep")
+    units, t = seed_units
+    no = make_leasing(admin, t, units)
+    eno = admin.post("/api/v1/exits", {"contract_id": no, "reason": "early", "planned_exit_date": "2026-12-31"}, format="json").data["no"]
+    bad = admin.post(f"/api/v1/exits/{eno}/deposit-settlement",
+                     {"acceptance_date": "2026-12-31", "deduct_items": [{"item": "清洁费", "amount": 200}]}, format="json")
+    assert bad.status_code == 422  # 扣项无依据被拒（校验失败）
+    ok = admin.post(f"/api/v1/exits/{eno}/deposit-settlement",
+                    {"acceptance_date": "2026-12-31", "deduct_items": [{"item": "清洁费", "amount": 200, "basis": "BL-0001"}]}, format="json")
+    assert ok.status_code == 200
+    assert "清洁费 200（依据 BL-0001）" in AuditLog.objects.filter(note__startswith="押金结算").latest("id").note
