@@ -12,3 +12,4 @@ deploy/env/*.env
 *.age
 age-key*.txt
 .DS_Store
+deploy/demo-data/out/

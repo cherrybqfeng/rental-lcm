@@ -57,6 +57,14 @@ echo "<PAT>" | docker login ghcr.io -u <你的GitHub用户名> --password-stdin
 4. 管理员初始口令用一次性口令，首次登录会被强制改密；不要把 test 管理员口令复用到 prod。
 5. test 环境不要放真实合同 / 租户数据；一旦要放，把 `REQUIRE_ACCESS` 改回 1 并配置 Access + MFA。
 
+### 2.2 给 test 环境灌演示数据
+全部为虚构数据（10 份合同 / 79 条台账，含在租、临近到期、已到期、退租中、已终止、逾期未收、部分收款）。日期相对基准日生成，所以建议在灌库当天生成：
+```powershell
+cd backend
+.venv\Scripts\python ..\deploy\demo-data\make_demo_data.py ..\deploy\demo-data\out
+```
+然后用管理员登录 test 站点 → 系统管理 → 存量导入：先上传 `演示_合同目录.xlsx`（来源「合同目录」），校验无误后执行；再上传 `演示_台账.xlsx`（来源「台账」）同样执行。两次都应显示三总数吻合。生成器由 `backend/tests/test_demo_data.py` 在 CI 里保证能无错误导入。
+
 ## 3. NAS 首次准备
 ```bash
 git clone <你的仓库> && cd rental-lcm/deploy
