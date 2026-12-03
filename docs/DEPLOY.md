@@ -21,7 +21,8 @@ NAS（Docker）：cloudflared ─▶ web(nginx) ─▶ backend(Django) ─▶ My
 - 一个托管在 Cloudflare 的域名；Cloudflare 账号（Zero Trust 免费档即可）。
 - GitHub 账号。**注意**：你在大陆机房/运营商环境时，Cloudflare 的访问速度与小程序的 ICP 备案要求需自行评估（小程序服务器域名必须已备案）。
 
-## 1. 创建 GitHub 私有仓库并推送（只能由你登录）
+## 1. GitHub 私有仓库（已创建：https://github.com/wuchini0601/rental-lcm ）
+以下为从零复现的步骤；本仓库已按此推送，CI（`ci`）与镜像构建（`images`）随 push 自动运行。
 ```powershell
 gh auth login                      # 浏览器授权，凭据由你输入，不要告诉任何人/工具
 cd rental-lcm

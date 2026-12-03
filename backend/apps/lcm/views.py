@@ -231,10 +231,11 @@ class ContractReceiptsView(APIView):
     def get(self, request, cid):
         c = get_contract(cid)
         rows = Receipt.objects.filter(receivable__contract=c).select_related("receivable").order_by("paid_date", "id")
-        return Response({"items": [{"bill_no": r.receivable.bill_no, "period_from": d(r.receivable.period_from),
+        return Response({"items": [{"id": r.id, "is_reversal": r.reverses_id is not None, "reversed": hasattr(r, "reversal"),
+                                    "bill_no": r.receivable.bill_no, "period_from": d(r.receivable.period_from),
                                     "period_to": d(r.receivable.period_to), "cat": r.receivable.cat, "amount": n(r.amount),
                                     "paid_date": d(r.paid_date), "voucher_no": r.voucher_no, "remark": r.remark,
-                                    "operator": r.operator} for r in rows],
+                                    "reason": r.reason, "operator": r.operator} for r in rows],
                          "total": n(sum((r.amount for r in rows), D(0)))})
 
 
@@ -305,6 +306,41 @@ class WriteOffView(APIView):
         audit(request, "修改", "bill", r.bill_no, before_after={"received": [before, n(r.received)]},
               note=request.data.get("remark", ""))
         return Response(receivable_item(r))
+
+
+class ReceiptReverseView(APIView):
+    """红冲：对一笔收款记录追加一条等额负数记录，原记录不改不删；须填原因，一笔只能冲一次。"""
+    perm_map = {"POST": "receivable.manage"}
+
+    @idempotent
+    @transaction.atomic
+    def post(self, request, rid):
+        reason = str(request.data.get("reason") or "").strip()
+        if not reason:
+            raise Invalid("红冲须填写原因", [{"field": "reason", "reason": "必填"}])
+        orig = Receipt.objects.select_for_update().filter(pk=rid).first()
+        if not orig:
+            raise ApiError("NOT_FOUND", "收款记录不存在", 404)
+        if orig.reverses_id is not None:
+            raise ApiError("CONFLICT", "红冲记录本身不能再冲", 409)
+        if Receipt.objects.filter(reverses=orig).exists():
+            raise ApiError("CONFLICT", "该笔收款已红冲", 409)
+        r = Receivable.objects.select_for_update().get(pk=orig.receivable_id)
+        if r.void:
+            raise ApiError("CONFLICT", "账单已作废，不能红冲", 409)
+        before = n(r.received)
+        r.received -= orig.amount
+        if r.received < 0:
+            raise ApiError("CONFLICT", "红冲后已收为负，请先核对账单", 409)
+        left = Receipt.objects.filter(receivable=r, amount__gt=0, reversal__isnull=True).exclude(pk=orig.pk).order_by("-paid_date").first()
+        r.paid_date = left.paid_date if left else None
+        r.save(update_fields=["received", "paid_date"])
+        neg = Receipt.objects.create(receivable=r, amount=-orig.amount, paid_date=timezone.localdate(), method=orig.method,
+                                     voucher_no=orig.voucher_no, reason=reason[:300], remark=f"红冲 #{orig.pk}",
+                                     operator=request.user.name, reverses=orig)
+        audit(request, "修改", "bill", r.bill_no, before_after={"received": [before, n(r.received)]},
+              note=f"红冲收款 #{orig.pk}：{reason}")
+        return Response({"id": neg.id, "reversed_amount": n(orig.amount), **receivable_item(r)}, status=201)
 
 
 # ───────────────────────── 客户 / 房源 ─────────────────────────

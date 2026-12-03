@@ -222,6 +222,8 @@ class Receipt(models.Model):
     voucher_no = models.CharField(max_length=40, blank=True)
     remark = models.CharField(max_length=300, blank=True)
     operator = models.CharField(max_length=64, blank=True)
+    reverses = models.OneToOneField("self", null=True, blank=True, on_delete=models.PROTECT, related_name="reversal")  # 红冲：指向被冲销的原记录，一笔只能冲一次
+    reason = models.CharField(max_length=300, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
 

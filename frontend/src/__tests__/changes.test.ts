@@ -104,3 +104,33 @@ describe('合同详情 · 变更与计划编辑', () => {
     expect(w.findAll('.lnk').some((l) => l.text() === '编辑')).toBe(false)
   })
 })
+
+describe('合同详情 · 收款记录红冲', () => {
+  const contract = { contract_no: 'C-1', tenant: '甲', tenant_id: 'T-1', unit_summary: '3|A|1203', area: 168, monthly_rent: 12775, rent_start: '2026-05-01', end_date: '2029-04-30', lc: 'leasing', pay_terms: '押三付三' }
+  const rc = (id: number, o: any = {}) => ({ id, bill_no: 'B1', period_from: '2026-05-01', period_to: '2026-07-31', cat: '房租', amount: 100, paid_date: '2026-05-05', voucher_no: '', remark: '', reason: '', operator: '财务', is_reversal: false, reversed: false, ...o })
+  const base = (perms: string[]) => ({
+    'GET /auth/me': () => ME(perms), 'GET /reminders': () => ({ items: [], unread: 0 }),
+    'GET /contracts/C-1': () => contract, 'GET /contracts/C-1/units': () => ({ items: [] }),
+    'GET /contracts/C-1/payment-plan': () => ({ items: [], total: 0 }), 'GET /contracts/C-1/changes': () => ({ items: [] }),
+    'GET /contracts/C-1/receipts': () => ({ items: [rc(1), rc(2, { reversed: true }), rc(3, { amount: -100, is_reversal: true, remark: '红冲 #2', reason: '录错' })], total: 100 }),
+  })
+  const tab = (w: any, name: string) => w.findAll('.tabs .t').find((t: any) => t.text() === name)!.trigger('click')
+
+  it('仅未冲销的原始收款有「红冲」；需原因；提交调用红冲接口', async () => {
+    const calls = mockApi({ ...base(['contract.view:full', 'receivable.manage:full']), 'POST /receipts/1/reverse': () => ({ id: 4 }) })
+    const { w } = await mountApp('/contracts/C-1')
+    await tab(w, '收款记录'); await settle()
+    expect(w.findAll('.lnk').filter((l) => l.text() === '红冲').length).toBe(1)
+    expect(w.text()).toContain('已红冲')
+    await w.findAll('.lnk').find((l) => l.text() === '红冲')!.trigger('click'); await settle()
+    expect(dialog.form!.spec.fields[0]).toMatchObject({ key: 'reason', required: true })
+    await dialog.form!.spec.onSubmit!({ reason: '录错账单' })
+    expect(calls.find((c) => c.path === '/receipts/1/reverse')!.body).toEqual({ reason: '录错账单' })
+  })
+  it('无收款权限：没有红冲入口', async () => {
+    mockApi(base(['contract.view:full']))
+    const { w } = await mountApp('/contracts/C-1')
+    await tab(w, '收款记录'); await settle()
+    expect(w.findAll('.lnk').some((l) => l.text() === '红冲')).toBe(false)
+  })
+})

@@ -19,6 +19,7 @@ urlpatterns = [
     path("contracts/<str:cid>/documents", v.DocumentsView.as_view()),
     path("quotes/calc", v.QuoteCalcView.as_view()),
     path("receivables", v.ReceivablesView.as_view()),
+    path("receipts/<int:rid>/reverse", v.ReceiptReverseView.as_view()),
     path("receivables/<str:bill_no>/write-off", v.WriteOffView.as_view()),
     path("exports/ledger", v.LedgerExportView.as_view()),
     path("tenants", v.TenantsView.as_view()),

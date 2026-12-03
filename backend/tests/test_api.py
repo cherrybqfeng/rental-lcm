@@ -375,3 +375,26 @@ def test_receipts_unit_status_and_tenant_patch(client_for, seed_units):
     assert r.status_code == 200 and r.data["blacklist_flag"] is True
     fin = client_for("财务", "fin_new")
     assert fin.patch(f"/api/v1/tenants/{t.tenant_id}", {"credit_level": "A"}, format="json").status_code == 403  # 财务无 contract.create
+
+
+def test_receipt_reversal(client_for, seed_units):
+    """红冲：追加等额负数记录，已收回退、原记录保留；须原因；一笔只冲一次；红冲记录不可再冲；无权限 403。"""
+    admin = client_for("系统管理员", "adm_rev")
+    units, t = seed_units
+    no = make_leasing(admin, t, units)
+    admin.post(f"/api/v1/contracts/{no}/payment-plan")
+    bill = admin.get(f"/api/v1/contracts/{no}/payment-plan").data["items"][0]["bill_no"]
+    admin.post(f"/api/v1/receivables/{bill}/write-off", {"amount": 100, "voucher_no": "TF-1"}, format="json")
+    rid = admin.get(f"/api/v1/contracts/{no}/receipts").data["items"][0]["id"]
+    assert admin.post(f"/api/v1/receipts/{rid}/reverse", {}, format="json").status_code == 422  # 缺原因
+    r = admin.post(f"/api/v1/receipts/{rid}/reverse", {"reason": "录错账单"}, format="json")
+    assert r.status_code == 201 and r.data["reversed_amount"] == 100 and r.data["received"] == 0
+    rc = admin.get(f"/api/v1/contracts/{no}/receipts").data
+    assert rc["total"] == 0 and len(rc["items"]) == 2
+    assert rc["items"][0]["reversed"] is True and rc["items"][1]["is_reversal"] is True and rc["items"][1]["amount"] == -100
+    assert admin.post(f"/api/v1/receipts/{rid}/reverse", {"reason": "再冲"}, format="json").status_code == 409
+    assert admin.post(f"/api/v1/receipts/{rc['items'][1]['id']}/reverse", {"reason": "冲红冲"}, format="json").status_code == 409
+    # 冲销后可重新核销
+    assert admin.post(f"/api/v1/receivables/{bill}/write-off", {"amount": 100}, format="json").status_code == 200
+    # 无收款权限的角色
+    assert client_for("招商", "inv_rev").post(f"/api/v1/receipts/{rid}/reverse", {"reason": "x"}, format="json").status_code == 403

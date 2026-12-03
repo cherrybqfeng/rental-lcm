@@ -110,6 +110,12 @@ async function applyDue() {
   const r = await run(() => api('/changes/apply-due', { method: 'POST' }))
   if (r && r !== true) { toast(r.applied.length ? `已生效：${r.applied.join('、')}` : '没有到期待生效的变更单'); await reload() }
 }
+async function reverseReceipt(r: Any) {
+  const ok = await formAction({ title: `红冲收款 · ${r.bill_no}`, sub: `${r.paid_date} 收款 ${fmtMoney(r.amount)}：追加一条等额负数记录，原记录保留，该期次已收回退；一笔只能红冲一次`, submit: '确认红冲', fields: [
+    { key: 'reason', label: '红冲原因', required: true, full: true, maxLength: 300, placeholder: '如：录错账单 / 重复登记' }] },
+    (v) => api(`/receipts/${r.id}/reverse`, { method: 'POST', body: { reason: v.reason } }), '已红冲')
+  if (ok) await loadTab()
+}
 async function editBill(b: Any) {
   const ok = await formAction({ title: `编辑收款计划 · 第 ${plan.value.items.findIndex((x) => x.bill_no === b.bill_no) + 1} 期`, sub: `${b.period_from} ~ ${b.period_to} · 仅未核销期次可改，前后值写入审计`, submit: '保存', fields: [
     { key: 'amount', label: '应收金额（元）', type: 'number', required: true, min: 0, value: String(b.amount) },
@@ -240,13 +246,14 @@ async function upload(e: Event) {
       <div v-show="tab === 'records'" class="tabpane on">
         <div class="card t">
           <table class="tb">
-            <thead><tr><th>收款日</th><th>账单 / 期间</th><th>科目</th><th class="num">金额</th><th>凭证号</th><th>经办</th><th>备注</th></tr></thead>
+            <thead><tr><th>收款日</th><th>账单 / 期间</th><th>科目</th><th class="num">金额</th><th>凭证号</th><th>经办</th><th>备注</th><th>操作</th></tr></thead>
             <tbody>
-              <tr v-for="(r, i) in receipts.items" :key="i">
+              <tr v-for="(r, i) in receipts.items" :key="i" :style="r.is_reversal || r.reversed ? 'color:#8a96ad' : ''">
                 <td class="mono">{{ r.paid_date }}</td><td class="mono">{{ r.bill_no }} · {{ r.period_from }}~{{ r.period_to }}</td><td>{{ r.cat }}</td>
-                <td class="num">{{ fmtMoney(r.amount) }}</td><td class="mono">{{ dash(r.voucher_no) }}</td><td>{{ dash(r.operator) }}</td><td>{{ dash(r.remark) }}</td>
+                <td class="num">{{ fmtMoney(r.amount) }}</td><td class="mono">{{ dash(r.voucher_no) }}</td><td>{{ dash(r.operator) }}</td><td>{{ dash(r.is_reversal ? `${r.remark}：${r.reason}` : r.remark) }}</td>
+                <td class="op"><span v-if="r.is_reversal" class="badge b-gray">红冲</span><span v-else-if="r.reversed" class="badge b-gray">已红冲</span><span v-else-if="can('receivable.manage', 'full')" class="lnk" @click="reverseReceipt(r)">红冲</span></td>
               </tr>
-              <tr v-if="!receipts.items.length"><td colspan="7" class="empty">暂无收款记录</td></tr>
+              <tr v-if="!receipts.items.length"><td colspan="8" class="empty">暂无收款记录</td></tr>
             </tbody>
           </table>
           <div v-if="receipts.items.length" style="display:flex;padding:9px 10px;border-top:1px solid var(--line);background:#f7f9fc;font-size:12px;font-weight:700"><span style="flex:1">已收合计</span><span class="mono">{{ fmtMoney(receipts.total) }}</span></div>
