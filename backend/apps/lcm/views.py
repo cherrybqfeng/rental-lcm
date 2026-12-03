@@ -54,7 +54,10 @@ class ContractsView(APIView):
             lim = timezone.localdate() + timedelta(days=int(q["expiring_within_days"]))
             qs = qs.filter(end_date__lte=lim, lc__in=["leasing", "amended"])
         resp = paginate(request, qs, contract_item)
-        resp["summary"] = {"total": qs.count(), "area": n(sum((c.area for c in qs), D(0)))}
+        by_lc = {}
+        for c in qs:
+            by_lc[c.lc] = by_lc.get(c.lc, 0) + 1
+        resp["summary"] = {"total": qs.count(), "area": n(sum((c.area for c in qs), D(0))), "by_lc": by_lc}
         return Response(resp)
 
     @idempotent
