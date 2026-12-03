@@ -4,6 +4,7 @@ import { api, ApiError, token } from '../api/client'
 import { renderContracts } from './contracts'
 import { renderTenants } from './tenants'
 import { renderLedger } from './ledger'
+import { bindPayments, type PayApi } from './payments'
 import { renderReminders } from './reminders'
 import { renderDetail } from './detail'
 import { bindWizard } from './wizard'
@@ -89,8 +90,30 @@ export async function loadTenants(root: ParentNode = document) {
   renderTenants(root, await api('/tenants?page_size=200'))
 }
 
+let pay: PayApi | null = null
+
 export async function loadLedger(root: ParentNode = document) {
-  renderLedger(root, await api('/receivables?page_size=200'))
+  const data = await api('/receivables?page_size=200')
+  renderLedger(root, data)
+  pay?.setBills(data.items)
+}
+
+/** 台账：行内「核销」与「＋ 登记收款」打开真实核销弹层；侧栏用户块点击退出登录 */
+function bindLedgerAndLogout(root: ParentNode = document) {
+  pay = bindPayments(async () => { await Promise.allSettled([loadLedger(root), loadTenants(root), loadContracts(root)]) }, toast)
+  root.querySelector('#sc-ledger table.tb tbody')?.addEventListener('click', (e) => {
+    const bill = (e.target as HTMLElement).closest<HTMLElement>('.lnk[data-pay]')?.dataset.pay
+    if (bill) pay?.open(bill)
+  })
+  root.addEventListener('click', async (e) => {
+    const me = (e.target as HTMLElement).closest<HTMLElement>('.side .me')
+    if (!me || !token.get()) return
+    if (!window.confirm('确认退出登录？')) return
+    try { await api('/auth/logout', { method: 'POST' }) } catch { /* 令牌可能已失效，照常清理 */ }
+    token.clear()
+    location.reload() // 还原所有画面（含因无权限被清空的画面），回到登录
+  })
+  root.querySelectorAll<HTMLElement>('.side .me').forEach((m) => { m.style.cursor = 'pointer'; m.title = '点击退出登录' })
 }
 
 export async function loadReminders(root: ParentNode = document) {
@@ -288,6 +311,7 @@ export async function initBinding() {
   bindLogin()
   bindReminderActions()
   bindContractNav()
+  bindLedgerAndLogout()
   bindCommissionActions()
   if (token.get()) {
     try {

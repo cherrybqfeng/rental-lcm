@@ -46,6 +46,13 @@ export function billRow(b: Bill): HTMLTableRowElement {
   st.append(badge)
   const op = document.createElement('td')
   op.className = 'op'
+  if (b.outstanding > 0) {
+    const l = document.createElement('span')
+    l.className = 'lnk'
+    l.dataset.pay = b.bill_no
+    l.textContent = '核销'
+    op.append(l)
+  }
   tr.append(td(b.tenant), td(b.due_date, 'mono'), td(`${b.period_from} ~ ${b.period_to}`), td(b.cat),
     td(fmtMoney(b.amount), 'num'), td(fmtMoney(b.received), 'num'), out, st, op)
   tr.dataset.bill = b.bill_no
