@@ -1,9 +1,14 @@
 # 源站只对 Cloudflare Tunnel 可达（不发布到宿主机端口）。
 # 敏感接口（管理 / 导出 / 备份）必须带 Cloudflare Access 注入的身份头才放行：
 # 这是纵深防御——即使 Access 策略被误配置，源站仍会拒绝匿名访问。
-map $http_cf_access_authenticated_user_email $access_ok {
+# REQUIRE_ACCESS 由容器环境变量在启动时代入（镜像默认 1 = 强制；仅「公开演示的 test 环境」可显式设为 0）。
+map $http_cf_access_authenticated_user_email $access_present {
     default 0;
     "~.+@.+" 1;
+}
+map "${REQUIRE_ACCESS}:$access_present" $access_ok {
+    "1:0" 0;
+    default 1;
 }
 
 # 登录口令喷洒的第二道限流（第一道在 Cloudflare WAF，第三道在 Django）

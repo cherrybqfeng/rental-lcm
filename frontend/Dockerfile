@@ -7,7 +7,9 @@ COPY . .
 RUN npx vitest run && npx vue-tsc --noEmit && npx vite build
 
 FROM nginx:1.27-alpine
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+# nginx 镜像启动时会对 /etc/nginx/templates/*.template 做环境变量代入并生成 conf.d/default.conf
+ENV REQUIRE_ACCESS=1
+COPY default.conf.template /etc/nginx/templates/default.conf.template
 COPY proxy.inc /etc/nginx/conf.d/proxy.inc
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 80

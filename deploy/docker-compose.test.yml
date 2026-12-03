@@ -58,6 +58,9 @@ services:
   web:
     <<: *restart
     image: ${REGISTRY}/rental-lcm-web:${IMAGE_TAG}
+    environment:
+      # 1 = admin/exports/imports 必须带 Cloudflare Access 身份头；0 = 公开演示（只允许放演示数据）
+      REQUIRE_ACCESS: ${REQUIRE_ACCESS:-1}
     depends_on: [backend]
     networks: [app]
 

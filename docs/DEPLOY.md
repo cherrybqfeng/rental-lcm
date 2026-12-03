@@ -49,6 +49,14 @@ echo "<PAT>" | docker login ghcr.io -u <你的GitHub用户名> --password-stdin
 5. **SSL/TLS** 设为 *Full (strict)*；开启 *Always Use HTTPS*、*Bot Fight Mode*。
 6. 不要在路由器做端口映射；NAS 防火墙仅允许出站。
 
+### 2.1 test 环境对公网开放（不加 Access）
+仅当 test 库**只含演示 / 脱敏数据**时使用，仍然走 Cloudflare Tunnel，不做端口映射：
+1. `env/test.env` 设 `REQUIRE_ACCESS=0`，重新 `./scripts/deploy.sh test staging`（web 容器启动时把它代入 nginx 配置；镜像默认 1，prod 不传该变量，因此 prod 永远强制 Access）。
+2. Tunnel 的 Public hostname 指向 `web:80`；不建 Access 应用。此时登录页、管理 / 导入 / 导出接口都对公网可达，只靠应用自身的账号、5 次失败锁定、RBAC 和审计。
+3. 保留 §2 第 4、5 条：WAF 登录限流（每 IP 10 次/分钟）、SSL Full (strict)、Bot Fight Mode。
+4. 管理员初始口令用一次性口令，首次登录会被强制改密；不要把 test 管理员口令复用到 prod。
+5. test 环境不要放真实合同 / 租户数据；一旦要放，把 `REQUIRE_ACCESS` 改回 1 并配置 Access + MFA。
+
 ## 3. NAS 首次准备
 ```bash
 git clone <你的仓库> && cd rental-lcm/deploy
