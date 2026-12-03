@@ -79,9 +79,15 @@ async function newChange() {
     { key: 'type', label: '变更类型', type: 'select', required: true, value: '租金', options: CHANGE_TYPES.map((x) => ({ value: x, label: x })) }] })
   if (!pick) return
   const type = pick.type as string
+  let tenants: { value: string; label: string }[] = []
+  if (type === '主体') {
+    const r = await run(() => api('/tenants?page_size=200'))
+    if (!r || r === true) return
+    tenants = r.items.filter((t: Any) => !t.blacklist_flag).map((t: Any) => ({ value: t.tenant_id, label: `${t.name}（${t.tenant_id}）` }))
+  }
   const ok = await formAction({ title: `${type}变更`, sub: CHANGE_HELP[type], submit: '提交变更单', wide: true, fields: [
-    ...typeFields(type, c.value ?? {}),
-    { key: 'effective_at', label: type === '用途' ? '生效日（可空）' : '生效日', type: 'date', required: type === '租金' || type === '付款', placeholder: 'YYYY-MM-DD' },
+    ...typeFields(type, c.value ?? {}, tenants),
+    { key: 'effective_at', label: type === '用途' || type === '主体' ? '生效日（可空）' : '生效日', type: 'date', required: type === '租金' || type === '付款' || type === '面积', placeholder: 'YYYY-MM-DD' },
     { key: 'doc_ref', label: '补充协议编号（批准前必填）', placeholder: '如 XY-2026-011' },
     { key: 'note', label: '变更说明', full: true, maxLength: 300 }] },
     (v) => api(`/contracts/${enc}/changes`, { method: 'POST', body: { type, after: afterPayload(type, v), effective_at: v.effective_at || undefined, doc_ref: v.doc_ref, note: v.note } }),

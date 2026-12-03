@@ -22,6 +22,12 @@ describe('变更单纯函数', () => {
     expect(afterPayload('租金', { monthly_rent: '9000', escalation_rate: '' })).toEqual({ monthly_rent: 9000 })
     expect(afterPayload('租金', { monthly_rent: '9000', escalation_rate: '0.03' })).toEqual({ monthly_rent: 9000, escalation_rate: 0.03 })
     expect(afterPayload('付款', { pay_terms: ' 押三付一 ' })).toEqual({ pay_terms: '押三付一' })
+    expect(typeFields('面积', { area: 168 })[0]).toMatchObject({ key: 'area', type: 'number', value: '168' })
+    const opts = [{ value: 'T-1', label: '甲' }, { value: 'T-2', label: '乙' }]
+    expect(typeFields('主体', { tenant_id: 'T-1' }, opts)[0].options).toEqual([{ value: 'T-2', label: '乙' }])
+    expect(afterPayload('面积', { area: '90.5' })).toEqual({ area: 90.5 })
+    expect(afterPayload('主体', { tenant_id: 'T-2' })).toEqual({ tenant_id: 'T-2' })
+    expect(baLines({ area: { before: 168, after: 90 }, tenant: { before: '甲', after: '乙' }, tenant_id: { before: 'T-1', after: 'T-2' } })).toEqual(['面积：168 ㎡ → 90 ㎡', '承租人：甲 → 乙'])
     expect(CHANGE_STATUS.draft[0]).toBe('待审批')
   })
 })
@@ -69,7 +75,7 @@ describe('合同详情 · 变更与计划编辑', () => {
     await tab(w, '变更记录'); await settle()
     expect(w.findAll('.lnk').some((l) => l.text() === '批准')).toBe(false) // 无审批权
     await w.findAll('.btn-s').find((b) => b.text().includes('新建变更单'))!.trigger('click'); await settle()
-    expect(dialog.form!.spec.fields[0].options!.map((o) => o.value)).toEqual(['租金', '租期', '付款', '用途'])
+    expect(dialog.form!.spec.fields[0].options!.map((o) => o.value)).toEqual(['租金', '租期', '付款', '用途', '面积', '主体'])
     dialog.form!.resolve({ type: '租金' }); await settle()
     await new Promise((r) => setTimeout(r, 0)); await settle()
     const spec = dialog.form!.spec
@@ -79,6 +85,22 @@ describe('合同详情 · 变更与计划编辑', () => {
     expect(err).toBeUndefined()
     expect(calls.find((c) => c.method === 'POST' && c.path === '/contracts/C-1/changes')!.body)
       .toEqual({ type: '租金', after: { monthly_rent: 9000 }, effective_at: '2026-08-01', doc_ref: 'XY-1', note: '调价' })
+  })
+
+  it('主体变更：第二步的承租人下拉来自客户列表，排除现承租人与黑名单；提交带 tenant_id', async () => {
+    const calls = mockApi({ ...base(['contract.view:full', 'contract.create:full'], []),
+      'GET /tenants': () => ({ items: [{ tenant_id: 'T-1', name: '甲' }, { tenant_id: 'T-2', name: '乙' }, { tenant_id: 'T-3', name: '黑', blacklist_flag: true }] }),
+      'POST /contracts/C-1/changes': () => change({ type: '主体' }) })
+    const { w } = await mountApp('/contracts/C-1')
+    await tab(w, '变更记录'); await settle()
+    await w.findAll('.btn-s').find((b) => b.text().includes('新建变更单'))!.trigger('click'); await settle()
+    dialog.form!.resolve({ type: '主体' }); await settle()
+    await new Promise((r) => setTimeout(r, 0)); await settle()
+    const f = dialog.form!.spec.fields.find((x) => x.key === 'tenant_id')!
+    expect(f.options!.map((o) => o.value)).toEqual(['T-2'])
+    await dialog.form!.spec.onSubmit!({ tenant_id: 'T-2', effective_at: '', doc_ref: 'XY-9', note: '' })
+    expect(calls.find((c) => c.method === 'POST' && c.path === '/contracts/C-1/changes')!.body)
+      .toEqual({ type: '主体', after: { tenant_id: 'T-2' }, effective_at: undefined, doc_ref: 'XY-9', note: '' })
   })
 
   it('收款计划：仅未核销期次有「编辑」；表单要求原因；保存调用逐期编辑接口并提示合计变化', async () => {

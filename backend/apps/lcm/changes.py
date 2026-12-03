@@ -13,9 +13,9 @@ from apps.core.errors import Conflict, Invalid
 from domain.money import D, q2, q4
 from domain.plan_engine import daily_rates, parse_pay_terms, period_amount, periods_between, plan_total
 
-from .models import Change, Contract, Receivable
+from .models import Change, Contract, ContractUnit, Receivable, Tenant
 
-TYPES = ("租金", "租期", "付款", "用途")
+TYPES = ("租金", "租期", "付款", "用途", "面积", "主体")
 ACTIVE_LC = ("leasing", "amended")
 
 
@@ -51,7 +51,7 @@ def build_before_after(c: Contract, type_: str, after: dict, effective_at: date 
         raise Invalid("仅在租（含已变更）合同可发起变更；草稿 / 待签约请直接编辑，退租中请走退租流程")
     after = after or {}
     ba: dict = {}
-    if type_ in ("租金", "付款") and effective_at is None:
+    if type_ in ("租金", "付款", "面积") and effective_at is None:
         raise Invalid("该类变更须填写生效日", [{"field": "effective_at", "reason": "必填"}])
     if effective_at and not (c.rent_start <= effective_at <= c.end_date):
         raise Invalid("生效日须在合同租期内", [{"field": "effective_at", "reason": f"{c.rent_start} ~ {c.end_date}"}])
@@ -83,12 +83,36 @@ def build_before_after(c: Contract, type_: str, after: dict, effective_at: date 
         if terms == c.pay_terms:
             raise Invalid("新付款方式与现有相同")
         ba["pay_terms"] = {"before": c.pay_terms, "after": terms}
+    elif type_ == "面积":
+        area = _num(after.get("area"), "新面积", D("0.01"))
+        if area == c.area:
+            raise Invalid("新面积与现有相同")
+        primary = _primary_unit(c)
+        if primary is not None and primary.rent_area + (area - c.area) <= 0:
+            raise Invalid("面积减少量超过主房号的计租面积，请先退租 / 拆分相关房号")
+        ba["area"] = {"before": float(c.area), "after": float(area)}
+        ba["monthly_rent"] = {"before": float(c.monthly_rent), "after": float(q2(c.price_day * area * 365 / 12))}
+    elif type_ == "主体":
+        t = Tenant.objects.filter(tenant_id=str(after.get("tenant_id") or "")).first()
+        if not t:
+            raise Invalid("请选择变更后的承租人", [{"field": "tenant_id", "reason": "不存在"}])
+        if t.pk == c.tenant_id:
+            raise Invalid("新承租人与现承租人相同")
+        if t.blacklist_flag:
+            raise Conflict("新承租人在黑名单中，不能作为合同主体")
+        ba["tenant"] = {"before": c.tenant.name, "after": t.name}
+        ba["tenant_id"] = {"before": c.tenant.tenant_id, "after": t.tenant_id}
     else:  # 用途 / 其他：仅记录说明，不改计费字段
         text = str(after.get("remark") or "").strip()
         if not text:
             raise Invalid("请填写变更后的备注 / 用途说明")
         ba["remark"] = {"before": c.remark, "after": text[:300]}
     return ba
+
+
+def _primary_unit(c: Contract):
+    us = list(c.units.filter(end_date__isnull=True).order_by("-is_primary", "id"))
+    return us[0] if us else None
 
 
 def _sum_plan(c: Contract):
@@ -100,13 +124,13 @@ def _bill_no(c: Contract, p: dict) -> str:
     return f"BL-{p['period_from']:%Y%m}-{c.id:04d}{p['seq']:02d}"
 
 
-def _compose(area, old_rates, new_rates, eff: date, pf: date, pt: date) -> Decimal:
-    """生效日前按旧日租金、生效日起按新日租金。"""
+def _compose(area, old_rates, new_rates, eff: date, pf: date, pt: date, new_area=None) -> Decimal:
+    """生效日前按旧日租金（旧面积）、生效日起按新日租金（新面积）。"""
     amt = D(0)
     if pf < eff:
         amt += period_amount(area, old_rates, pf, min(pt, eff - timedelta(days=1)))
     if pt >= eff:
-        amt += period_amount(area, new_rates, max(pf, eff), pt)
+        amt += period_amount(area if new_area is None else new_area, new_rates, max(pf, eff), pt)
     return q2(amt)
 
 
@@ -137,6 +161,27 @@ def apply_change(ch: Change, actor: str) -> dict:
             summary["repriced"] += 1
         c.monthly_rent, c.price_day, c.escalation_rate = D(str(ba["monthly_rent"]["after"])), new_price, esc
         c.ner = c.concession_rate = None  # 优惠口径随租金变化，须重新测算
+    elif ch.type == "面积":
+        new_area = D(str(ba["area"]["after"]))
+        for b in bills:
+            if b.period_to < eff:
+                continue
+            if b.received > 0:
+                summary.setdefault("skipped_paid", []).append(b.bill_no)
+                continue
+            b.amount = _compose(c.area, old_rates, old_rates, eff, b.period_from, b.period_to, new_area)
+            b.save(update_fields=["amount"])
+            summary["repriced"] += 1
+        pu = _primary_unit(c)
+        if pu is not None:
+            pu.rent_area = pu.rent_area + (new_area - c.area)
+            if pu.rent_area <= 0:
+                raise Conflict("面积减少量超过主房号的计租面积")
+            pu.save(update_fields=["rent_area"])
+        c.area, c.monthly_rent = new_area, D(str(ba["monthly_rent"]["after"]))
+        c.ner = c.concession_rate = None
+    elif ch.type == "主体":
+        c.tenant = Tenant.objects.get(tenant_id=ba["tenant_id"]["after"])
     elif ch.type == "租期":
         new_end = date.fromisoformat(ba["end_date"]["after"])
         rates = daily_rates(c.price_day, c.rent_start, new_end, c.escalation_rate, c.escalation_cap, c.escalation_base)

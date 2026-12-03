@@ -176,3 +176,63 @@ def test_edit_unpaid_bill_rules_and_audit(client_for, seed_units):
     log = AuditLog.objects.filter(ref_id=b1.bill_no, note="协商减免").latest("id")
     assert log.before_after["before"]["amount"] == old and log.before_after["after"]["amount"] == 1000.0
     assert client_for("招商", "zs_c8").patch(url(b1), {"amount": 5, "reason": "x"}, format="json").status_code == 403
+
+
+def _approve(admin, ch_no):
+    return admin.post("/api/v1/approvals", {"ref_type": "change", "ref_id": ch_no, "action": "approve"}, format="json")
+
+
+def test_area_change_reprices_unpaid_periods_and_adjusts_primary_unit(client_for, seed_units):
+    from apps.lcm.models import ContractUnit
+
+    admin, no = setup_contract(client_for, seed_units)
+    zs = client_for("招商", "zs_area")
+    bs = bills(no)
+    assert admin.post(f"/api/v1/receivables/{bs[0].bill_no}/write-off", {"amount": float(bs[0].amount)}, format="json").status_code == 200
+    old = [float(b.amount) for b in bs]
+    c0 = Contract.objects.get(contract_no=no)
+    area0 = float(c0.area)
+    eff = bs[2].period_from.isoformat()
+    assert new_change(zs, no, "面积", {"area": area0}, eff).status_code == 422          # 与现有相同
+    assert new_change(zs, no, "面积", {"area": 0}, eff).status_code == 422
+    assert zs.post(f"/api/v1/contracts/{no}/changes", {"type": "面积", "after": {"area": area0 / 2}}, format="json").status_code == 422  # 缺生效日
+    ch = new_change(zs, no, "面积", {"area": area0 / 2}, eff).data
+    assert ch["before_after"]["area"] == {"before": area0, "after": area0 / 2}
+    assert _approve(admin, ch["no"]).status_code == 200
+    new = [float(b.amount) for b in bills(no)]
+    assert new[:2] == old[:2] and abs(new[2] - old[2] / 2) < 1      # 已核销 / 生效前不变；之后约减半
+    c = Contract.objects.get(contract_no=no)
+    assert float(c.area) == area0 / 2 and c.ner is None
+    assert abs(float(c.monthly_rent) - float(c0.monthly_rent) / 2) < 1
+    assert sum(float(u.rent_area) for u in ContractUnit.objects.filter(contract=c)) > 0
+
+
+def test_area_decrease_beyond_primary_unit_is_rejected(client_for, seed_units):
+    from apps.lcm.models import ContractUnit
+
+    admin, no = setup_contract(client_for, seed_units)
+    zs = client_for("招商", "zs_area2")
+    c = Contract.objects.get(contract_no=no)
+    pu = ContractUnit.objects.filter(contract=c).order_by("-is_primary", "id").first()
+    eff = bills(no)[1].period_from.isoformat()
+    # 新面积 ≤ 0（等同于减掉整个主房号）→ 拒绝；扩租允许
+    assert new_change(zs, no, "面积", {"area": float(c.area) - float(pu.rent_area) - 1}, eff).status_code == 422
+    assert new_change(zs, no, "面积", {"area": float(c.area) + 10}, eff).status_code == 201
+
+
+def test_tenant_change_switches_party_keeps_bills(client_for, seed_units):
+    from apps.lcm.models import Tenant
+
+    admin, no = setup_contract(client_for, seed_units)
+    zs = client_for("招商", "zs_ten")
+    t2 = Tenant.objects.create(tenant_id="T-00002", name="客户B", tenant_type="公司", credit_code="91310000MA1K00002X", kyc_status="通过")
+    bad = Tenant.objects.create(tenant_id="T-00003", name="黑名单户", tenant_type="公司", credit_code="91310000MA1K00003X", blacklist_flag=True)
+    before_bills = [(b.bill_no, float(b.amount)) for b in bills(no)]
+    assert new_change(zs, no, "主体", {"tenant_id": "T-00001"}, None).status_code == 422   # 与现承租人相同
+    assert new_change(zs, no, "主体", {"tenant_id": "T-99999"}, None).status_code == 422   # 不存在
+    assert new_change(zs, no, "主体", {"tenant_id": bad.tenant_id}, None).status_code == 409
+    ch = new_change(zs, no, "主体", {"tenant_id": t2.tenant_id}, None).data
+    assert ch["before_after"]["tenant"] == {"before": "客户A", "after": "客户B"}
+    assert _approve(admin, ch["no"]).status_code == 200
+    assert Contract.objects.get(contract_no=no).tenant.tenant_id == "T-00002"
+    assert [(b.bill_no, float(b.amount)) for b in bills(no)] == before_bills   # 账单不变
