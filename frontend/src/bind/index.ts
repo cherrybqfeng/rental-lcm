@@ -7,6 +7,10 @@ import { renderLedger } from './ledger'
 import { renderReminders } from './reminders'
 import { renderDetail } from './detail'
 import { bindWizard } from './wizard'
+import { renderAgents } from './agents'
+import { renderCommission, actionOf } from './commission'
+import { renderExits } from './exits'
+import { fmtMoney } from './contracts'
 
 function toast(msg: string) {
   let t = document.getElementById('bindToast')
@@ -113,10 +117,74 @@ function bindReminderActions(root: ParentNode = document) {
   run(btns[1], '/reminders/read-all', '已全部标为已读')
 }
 
+export async function loadAgents(root: ParentNode = document) {
+  const [agents, comms, rules] = await Promise.all([api('/agents'), api('/commissions?page_size=200'), api('/agents/agency-fee-rules')])
+  renderAgents(root, agents, comms.items, rules)
+}
+
+let commCache: { comms: any[]; agents: any[] } = { comms: [], agents: [] }
+export async function loadCommission(root: ParentNode = document, selected?: string) {
+  const [agents, comms] = await Promise.all([api('/agents'), api('/commissions?page_size=200')])
+  commCache = { comms: comms.items, agents }
+  renderCommission(root, comms.items, agents, selected)
+}
+
+/** 佣金表：点行切换上方费用卡；「确认 / 结算」调用真实接口（结算金额为该单全部未付，需二次确认） */
+function bindCommissionActions(root: ParentNode = document) {
+  const body = root.querySelector('#sc-commission table.tb tbody')
+  body?.addEventListener('click', async (e) => {
+    const tr = (e.target as HTMLElement).closest<HTMLElement>('tr[data-settle]')
+    if (!tr) return
+    const act = (e.target as HTMLElement).closest<HTMLElement>('td[data-action]')?.dataset.action
+    const c = commCache.comms.find((x) => x.settle_no === tr.dataset.settle)
+    if (!act) return renderCommission(root, commCache.comms, commCache.agents, tr.dataset.contract)
+    if (!c || actionOf(c.status) !== act) return
+    if (act === 'settle' && !window.confirm(`确认结算 ${c.settle_no}：${fmtMoney(c.outstanding)}？`)) return
+    try {
+      await api(`/commissions/${encodeURIComponent(c.settle_no)}/${act}`, { method: 'POST', body: act === 'settle' ? { amount: c.outstanding } : {} })
+      await loadCommission(root, c.contract_id)
+      toast(act === 'confirm' ? '已确认计提' : '已记录结算')
+    } catch (err) { toast(err instanceof ApiError ? err.message : '网络错误，请稍后重试') }
+  })
+  root.querySelector('#sc-commission .pagehead .acts .btn-p')?.addEventListener('click', async () => {
+    const todo = commCache.comms.filter((c) => c.status === '待确认')
+    if (!todo.length) return toast('没有待确认的计提单')
+    if (!window.confirm(`确认全部 ${todo.length} 张待确认计提单？`)) return
+    const rs = await Promise.allSettled(todo.map((c) => api(`/commissions/${encodeURIComponent(c.settle_no)}/confirm`, { method: 'POST', body: {} })))
+    await loadCommission(root)
+    const bad = rs.filter((r) => r.status === 'rejected').length
+    toast(bad ? `已确认 ${rs.length - bad} 张，${bad} 张失败` : `已确认 ${rs.length} 张`)
+  })
+}
+
+export async function loadExits(root: ParentNode = document) {
+  const r = await api('/exits?page_size=200')
+  renderExits(root, r.items, (scene) => (window as any).exitScene?.(scene))
+}
+
+/** 无权限（403）的画面：清掉原型演示内容，显示提示，避免用演示数据冒充 */
+export function denyScreen(id: string, root: ParentNode = document) {
+  const main = root.querySelector(`#${id} .main`)
+  if (!main) return
+  const h = document.createElement('div')
+  h.className = 'hint'
+  h.textContent = '当前角色无权查看该页面（由服务端权限控制）。'
+  main.replaceChildren(...Array.from(main.children).filter((c) => c.classList.contains('pagehead')), h)
+}
+
+async function guard(screen: string, fn: () => Promise<unknown>) {
+  try { await fn() } catch (e) { if (e instanceof ApiError && e.status === 403) denyScreen(screen) }
+}
+
 async function afterLogin(user: any) {
   setMe(user)
   // 单个模块失败（如无权限）不影响其他模块；403 时该画面保留原样
-  await Promise.allSettled([loadContracts(), loadTenants(), loadLedger(), loadReminders()])
+  await Promise.all([
+    guard('sc-contracts', () => loadContracts()), guard('sc-tenant', () => loadTenants()),
+    guard('sc-ledger', () => loadLedger()), guard('sc-reminder', () => loadReminders()),
+    guard('sc-agent', () => loadAgents()), guard('sc-commission', () => loadCommission()),
+    guard('sc-exit', () => loadExits()),
+  ])
   show('contracts')
 }
 
@@ -172,6 +240,7 @@ export async function initBinding() {
   bindLogin()
   bindReminderActions()
   bindContractNav()
+  bindCommissionActions()
   if (token.get()) {
     try {
       const me = await api('/auth/me')
