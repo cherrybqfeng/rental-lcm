@@ -33,10 +33,10 @@ def user_dict(u, full=False):
         "role": u.main_role_name, "role_ids": [r.id for r in u.roles.all()],
         "main_role_id": u.main_role_id, "data_scope": u.data_scope, "status": u.status,
         "is_active": u.is_active, "failed_count": u.failed_count,
-        "locked_until": u.locked_until.strftime("%Y-%m-%d %H:%M") if u.locked_until else None,
+        "locked_until": timezone.localtime(u.locked_until).strftime("%Y-%m-%d %H:%M") if u.locked_until else None,
         "mfa_type": u.mfa_type, "must_change_password": u.must_change_password,
         "valid_to": u.valid_to.isoformat() if u.valid_to else None,
-        "last_login_at": u.last_login_at.strftime("%Y-%m-%d %H:%M") if u.last_login_at else None,
+        "last_login_at": timezone.localtime(u.last_login_at).strftime("%Y-%m-%d %H:%M") if u.last_login_at else None,
     }
 
 
@@ -77,7 +77,7 @@ def login(request):
     token, exp = issue_token(u, aud, ip)
     request.user = u
     audit(request, "登录", "user", u.id, actor=u.name, source=aud)
-    return Response({"token": token, "expires_at": exp.strftime("%Y-%m-%d %H:%M:%S"), "user": user_dict(u)})
+    return Response({"token": token, "expires_at": timezone.localtime(exp).strftime("%Y-%m-%d %H:%M:%S"), "user": user_dict(u)})
 
 
 login.cls.throttle_scope = "login"  # 登录限流（按 IP）：缓解口令喷洒
@@ -210,7 +210,7 @@ class RolePermsView(APIView):
         if role.name == SYSTEM_ROLE and any(v[1] != "full" for k, v in changes.items() if k in ("role.manage", "user.manage")):
             raise Conflict("不能收回系统管理员的账号/角色管理权限")
         audit(request, "授权", "role", role.id, before_after=changes, note=request.data["reason"])
-        return Response({"effective_from": timezone.now().strftime("%Y-%m-%d %H:%M"), "diff": changes})
+        return Response({"effective_from": timezone.localtime().strftime("%Y-%m-%d %H:%M"), "diff": changes})
 
 
 class AuditLogsView(APIView):
@@ -227,6 +227,6 @@ class AuditLogsView(APIView):
         rows = qs[(page - 1) * size: page * size]
         return Response({"items": [{
             "log_id": a.log_id, "ref_type": a.ref_type, "ref_id": a.ref_id, "action": a.action,
-            "actor": a.actor, "actor_role": a.actor_role, "acted_at": a.acted_at.strftime("%Y-%m-%d %H:%M:%S"),
+            "actor": a.actor, "actor_role": a.actor_role, "acted_at": timezone.localtime(a.acted_at).strftime("%Y-%m-%d %H:%M:%S"),
             "before_after": a.before_after, "note": a.note, "source": a.source, "result": a.result,
             "source_ip": a.source_ip} for a in rows], "total": total, "page": page, "page_size": size})

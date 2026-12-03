@@ -371,8 +371,21 @@ class UnitsView(APIView):
         qs = Unit.objects.filter(is_deleted=False).order_by("floor_num", "room")
         if request.query_params.get("unit_status"):
             qs = qs.filter(unit_status=request.query_params["unit_status"])
-        return Response([{"unit_id": u.unit_id, "block": u.block, "room": u.room, "floor_num": u.floor_num,
-                          "rent_area": n(u.rent_area), "unit_status": u.unit_status, "split_of": u.split_of} for u in qs])
+        # 当前合同（用于矩阵显示承租人）：取每个房号最近一条未终止合同
+        cur = {}
+        for cu in (ContractUnit.objects.filter(unit__is_deleted=False, contract__lc__in=["signed", "leasing", "amended", "expired", "vacating"])
+                   .select_related("contract__tenant", "unit").order_by("id")):
+            cur[cu.unit_id] = cu
+        out = []
+        for u in qs:
+            cu = cur.get(u.id)
+            c = cu.contract if cu else None
+            out.append({"unit_id": u.unit_id, "block": u.block, "room": u.room, "floor_num": u.floor_num,
+                        "rent_area": n(u.rent_area), "unit_status": u.unit_status, "split_of": u.split_of,
+                        "tenant": c.tenant.name if c else None, "contract_no": c.contract_no if c else None,
+                        "contract_lc": c.lc if c else None, "monthly_rent": n(c.monthly_rent) if c else None,
+                        "rent_start": d(c.rent_start) if c else None, "end_date": d(c.end_date) if c else None})
+        return Response(out)
 
 
 class UnitSplitView(APIView):
@@ -839,7 +852,7 @@ class DocumentsView(APIView):
         c = get_contract(cid)
         return Response({"items": [{"doc_id": x.doc_id, "name": x.name, "doc_type": x.doc_type, "version": x.version,
                                     "signed_flag": x.signed_flag, "size": x.size, "sha256": x.file_hash,
-                                    "upload_at": x.upload_at.strftime("%Y-%m-%d")} for x in c.documents.all()]})
+                                    "upload_at": timezone.localtime(x.upload_at).strftime("%Y-%m-%d")} for x in c.documents.all()]})
 
     @transaction.atomic
     def post(self, request, cid):
@@ -950,7 +963,7 @@ class ApprovalsView(APIView):
             qs = qs.filter(ref_id=request.query_params["ref_id"])
         return Response(paginate(request, qs, lambda a: {"log_id": a.log_id, "ref_type": a.ref_type, "ref_id": a.ref_id,
                                                          "action": a.note, "actor": a.actor,
-                                                         "acted_at": a.acted_at.strftime("%Y-%m-%d %H:%M")}))
+                                                         "acted_at": timezone.localtime(a.acted_at).strftime("%Y-%m-%d %H:%M")}))
 
     @transaction.atomic
     def post(self, request):

@@ -13,6 +13,9 @@ import { renderCommission, actionOf } from './commission'
 import { renderExits } from './exits'
 import { bindExitActions } from './exitActions'
 import { openForm } from './form'
+import { renderMatrix, renderUnitModal } from './matrix'
+import { renderAccounts, renderAccountPanel, bindAccountActions, renderRoles, bindPermSave, renderAudit, renderPolicy, type AdminDeps } from './admin'
+import { renderMpHome, renderMpContract } from './mp'
 import { fmtMoney } from './contracts'
 
 function toast(msg: string) {
@@ -204,6 +207,63 @@ function bindExits(root: ParentNode = document) {
   })
 }
 
+let currentUser: any = null
+
+export async function loadMatrix(root: ParentNode = document) {
+  const units = await api('/units')
+  renderMatrix(root, units, (u) => renderUnitModal(root, u))
+  // 原型里房源弹层底部两个「（演示）」按钮没有真实动作：隐藏，只保留「关闭」
+  root.querySelectorAll<HTMLElement>('#unitModal .m-foot button').forEach((b, i) => { if (i > 0) b.style.display = 'none' })
+}
+
+// ── 系统管理 ──
+let adminState: { users: any[]; roles: any[]; selected: number | null; filter: { q: string; status: string } } = { users: [], roles: [], selected: null, filter: { q: '', status: '' } }
+let adminDeps: AdminDeps | null = null
+
+function paintAccounts(root: ParentNode) {
+  const sel = adminState.users.find((u) => u.user_id === adminState.selected) ?? adminState.users[0] ?? null
+  adminState.selected = sel?.user_id ?? null
+  renderAccounts(root, adminState.users, adminState.selected, (u) => { adminState.selected = u.user_id; paintAccounts(root) }, adminState.filter)
+  if (adminDeps) renderAccountPanel(root, sel, adminDeps)
+}
+
+export async function loadAdmin(root: ParentNode = document) {
+  const [users, roles] = await Promise.all([api('/admin/users'), api('/admin/roles')])
+  adminState.users = users.items
+  adminState.roles = roles.items
+  paintAccounts(root)
+  const perms: Record<string, any[]> = {}
+  await Promise.all(roles.items.map(async (r: any) => { perms[r.name] = (await api(`/admin/roles/${r.role_id}/permissions`)).items }))
+  renderRoles(root, roles.items, perms)
+  renderPolicy(root)
+  try { const a = await api('/admin/audit-logs?page_size=100'); renderAudit(root, a.items, a.total) }
+  catch (e) { if (e instanceof ApiError && e.status === 403) root.querySelector('#sc-roles #sys-audit')?.replaceChildren(Object.assign(document.createElement('div'), { className: 'hint', textContent: '当前角色无权查看变更留痕。' })) }
+}
+
+function bindAdmin(root: ParentNode = document) {
+  adminDeps = {
+    form: openForm, confirm: (m) => window.confirm(m), notify: toast,
+    reload: async () => { await loadAdmin(root) },
+    showSecret: (title, lines) => { void openForm({ title, submit: '我已记录', fields: [{ key: 'pw', label: lines[0], value: lines[0].split('：').slice(1).join('：'), full: true }], sub: lines[1] }) },
+  }
+  bindAccountActions(root, adminDeps, () => adminState.roles)
+  bindPermSave(root, adminDeps, () => adminState.roles)
+  const search = root.querySelector<HTMLInputElement>('#sc-roles #sys-acct .filters input.inp')
+  search?.addEventListener('input', () => { adminState.filter.q = search.value; paintAccounts(root) })
+  root.querySelector('#sc-roles #sys-acct .chiprow')?.addEventListener('click', (e) => {
+    const chip = (e.target as HTMLElement).closest<HTMLElement>('.chip')
+    if (chip) { adminState.filter.status = chip.dataset.status ?? ''; paintAccounts(root) }
+  })
+}
+
+// ── 小程序（手机预览；用当前 Web 登录态调用 /mp/* 接口） ──
+export async function loadMp(root: ParentNode = document) {
+  const [home, list] = await Promise.all([api('/mp/home'), api('/mp/contracts?page_size=1')])
+  renderMpHome(root, home, currentUser)
+  const first = list.items[0]
+  if (first) renderMpContract(root, await api(`/mp/contracts/${encodeURIComponent(first.contract_no)}`))
+}
+
 /** 无权限（403）的画面：清掉原型演示内容，显示提示，避免用演示数据冒充 */
 export function denyScreen(id: string, root: ParentNode = document) {
   const main = root.querySelector(`#${id} .main`)
@@ -219,13 +279,15 @@ async function guard(screen: string, fn: () => Promise<unknown>) {
 }
 
 async function afterLogin(user: any) {
+  currentUser = user
   setMe(user)
   // 单个模块失败（如无权限）不影响其他模块；403 时该画面保留原样
   await Promise.all([
     guard('sc-contracts', () => loadContracts()), guard('sc-tenant', () => loadTenants()),
     guard('sc-ledger', () => loadLedger()), guard('sc-reminder', () => loadReminders()),
     guard('sc-agent', () => loadAgents()), guard('sc-commission', () => loadCommission()),
-    guard('sc-exit', () => loadExits()),
+    guard('sc-exit', () => loadExits()), guard('sc-matrix', () => loadMatrix()),
+    guard('sc-roles', () => loadAdmin()), guard('sc-mp-home', () => loadMp()),
   ])
   show('contracts')
 }
@@ -243,7 +305,7 @@ export function bindLogin(root: ParentNode = document) {
   const btn = sc.querySelector<HTMLButtonElement>('button.btn-p')
   if (!acct || !pwd || !btn) return
   const labels = sc.querySelectorAll<HTMLElement>('.fld label')
-  const title = sc.querySelector<HTMLElement>('div[style*="font-size:16px"]')
+  const title = Array.from(sc.querySelectorAll<HTMLElement>('div')).find((d) => d.children.length === 0 && d.textContent === '账号登录')
   // 清空后空 div 会塌陷：按原型文字态的高度撑住，保证外观不变
   const h = Math.max(acct.offsetHeight, pwd.offsetHeight)
   if (h > 0) acct.style.minHeight = pwd.style.minHeight = `${h}px`
@@ -331,6 +393,7 @@ export async function initBinding() {
   bindReminderActions()
   bindContractNav()
   bindExits()
+  bindAdmin()
   bindLedgerAndLogout()
   bindCommissionActions()
   if (token.get()) {

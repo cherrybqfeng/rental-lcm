@@ -327,3 +327,30 @@ def test_deposit_settlement_requires_basis_and_records_items(client_for, seed_un
                     {"acceptance_date": "2026-12-31", "deduct_items": [{"item": "清洁费", "amount": 200, "basis": "BL-0001"}]}, format="json")
     assert ok.status_code == 200
     assert "清洁费 200（依据 BL-0001）" in AuditLog.objects.filter(note__startswith="押金结算").latest("id").note
+
+
+def test_units_list_carries_current_tenant_and_contract(client_for, seed_units):
+    admin = client_for("系统管理员", "adm_units")
+    units, t = seed_units
+    no = make_leasing(admin, t, units)
+    rows = {u["unit_id"]: u for u in admin.get("/api/v1/units").data}
+    leased = rows[units[0].unit_id]
+    assert leased["tenant"] == t.name and leased["contract_no"] == no and leased["contract_lc"] == "leasing"
+    assert leased["monthly_rent"] > 0
+    free = rows[units[1].unit_id]
+    assert free["tenant"] is None and free["contract_no"] is None
+
+
+def test_times_are_shown_in_local_timezone(client_for):
+    """TIME_ZONE=Asia/Shanghai：接口里的时间字符串须是本地时间，不是 UTC（曾差 8 小时）。"""
+    from django.utils import timezone
+
+    from apps.core.models import AuditLog
+
+    c = client_for("系统管理员", "adm_tz")
+    row = c.get("/api/v1/admin/audit-logs?page_size=1").data["items"][0]
+    a = AuditLog.objects.get(log_id=row["log_id"])
+    assert row["acted_at"] == timezone.localtime(a.acted_at).strftime("%Y-%m-%d %H:%M:%S")
+    me = c.get("/api/v1/admin/users").data["items"][0]
+    assert me["last_login_at"] is None or me["last_login_at"] == timezone.localtime(
+        __import__("apps.accounts.models", fromlist=["User"]).User.objects.get(username=me["username"]).last_login_at).strftime("%Y-%m-%d %H:%M")

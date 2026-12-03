@@ -79,7 +79,7 @@ export function renderContracts(
       `在租 ${sum('leasing', 'amended')} · 已到期 ${sum('expired')} · 退租中 ${sum('vacating')} · 已终止 ${sum('terminated')}` +
       ` ｜ 面积合计 ${Math.round(data.summary?.area ?? 0).toLocaleString('en-US')} ㎡`
   }
-  const cnt = sc.querySelector('.filters span[style*="margin-left:auto"]')
+  const cnt = sc.querySelector('.filters')?.lastElementChild // 取筛选条最后一个元素：不依赖行内样式文本（浏览器可能规范化它）
   if (cnt) cnt.textContent = `共 ${data.total} 条`
   // 表尾分页文案（原型为「共 131 条 ＜ 1 2 3 … 22 ＞」）：一页取全，只保留真实总数
   sc.querySelectorAll('span').forEach((e) => {
