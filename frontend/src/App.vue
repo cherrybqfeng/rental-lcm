@@ -18,7 +18,7 @@ const NAV: Nav[] = [
   { name: 'exits', label: '退租', perm: 'exit.manage' }, { name: 'reminders', label: '提醒', perm: 'contract.view' }, { name: 'admin', label: '系统管理', perm: 'user.view' },
 ]
 const nav = computed(() => NAV.filter((n) => !n.perm || can(n.perm)))
-const activeName = computed(() => (String(route.name).startsWith('contract') ? 'contracts' : String(route.name)))
+const activeName = computed(() => (String(route.name).startsWith('contract') ? 'contracts' : route.name === 'recon' ? 'ledger' : String(route.name)))
 const showShell = computed(() => route.name !== 'login' && !!auth.user)
 
 async function refreshBadge() {

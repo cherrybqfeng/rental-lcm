@@ -1,6 +1,7 @@
 from django.urls import path
 
 from . import views as v
+from . import views_import as vi
 
 urlpatterns = [
     path("contracts", v.ContractsView.as_view()),
@@ -38,6 +39,14 @@ urlpatterns = [
     path("reminders/scan", v.ReminderScanView.as_view()),
     path("reminders/<int:rid>/read", v.ReminderReadView.as_view()),
     path("approvals", v.ApprovalsView.as_view()),
+    path("imports", vi.ImportsView.as_view()),
+    path("imports/<str:import_id>", vi.ImportDetailView.as_view()),
+    path("imports/<str:import_id>/mapping", vi.ImportMappingView.as_view()),
+    path("imports/<str:import_id>/execute", vi.ImportExecuteView.as_view()),
+    path("imports/<str:import_id>/report", vi.ImportReportView.as_view()),
+    path("reconciliations", vi.ReconciliationsView.as_view()),
+    path("reconciliations/<int:rid>/items/<int:idx>/confirm", vi.ReconciliationItemView.as_view()),
+    path("reconciliations/<int:rid>/sign", vi.ReconciliationSignView.as_view()),
     path("mp/home", v.MpHomeView.as_view()),
     path("mp/contracts", v.MpContractsView.as_view()),
     path("mp/contracts/<str:cid>", v.MpContractDetailView.as_view()),

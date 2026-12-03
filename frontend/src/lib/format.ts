@@ -3,7 +3,7 @@ export const dash = (v: unknown): string => (v === null || v === undefined || v 
 
 export const fmtArea = (n: number | null | undefined) =>
   (n ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-export const fmtMoney = (n: number | null | undefined) => '¥' + fmtArea(n)
+export const fmtMoney = (n: number | null | undefined) => ((n ?? 0) < 0 ? '-¥' : '¥') + fmtArea(Math.abs(n ?? 0))
 export const fmtYuan = (n: number | null | undefined) => '¥' + Math.round(n ?? 0).toLocaleString('en-US')
 export const fmtPct = (r: number | null | undefined, d = 1) => (r == null ? '—' : `${(r * 100).toFixed(d)}%`)
 

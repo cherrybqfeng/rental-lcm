@@ -51,6 +51,8 @@ async function exportXlsx() {
     <div class="pagehead">
       <div><h1>收款台账</h1><div class="sub">全户流水 · 应收 / 已收 / 未收三口径</div></div>
       <div class="acts">
+        <button v-if="can('admin.manage', 'full')" class="btn btn-o" @click="router.push({ name: 'imports', query: { source: 'ledger' } })">导入收款记录</button>
+        <button class="btn btn-o" @click="router.push({ name: 'recon' })">月度对账</button>
         <button class="btn btn-o" @click="exportXlsx">导出 Excel</button>
         <button v-if="can('receivable.manage', 'full')" class="btn btn-p" @click="payFor = null">＋ 登记收款</button>
       </div>

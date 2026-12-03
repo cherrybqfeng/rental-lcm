@@ -53,6 +53,7 @@ function exportCsv() {
     <div class="pagehead">
       <div><h1>合同目录</h1><div class="sub">{{ sub }}</div></div>
       <div class="acts">
+        <button v-if="can('admin.manage', 'full')" class="btn btn-o" @click="router.push({ name: 'imports', query: { source: 'contract_catalog' } })">导入存量</button>
         <button class="btn btn-o" :disabled="!items.length" @click="exportCsv">导出 CSV</button>
         <RouterLink v-if="can('contract.create', 'full')" class="btn btn-p" to="/contracts/new">＋ 新增合同</RouterLink>
       </div>

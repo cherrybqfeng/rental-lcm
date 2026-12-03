@@ -118,6 +118,7 @@ describe('格式化', () => {
   it('金额 / 占位 / 状态标签', () => {
     expect(fmtMoney(38020.83)).toBe('¥38,020.83')
     expect(fmtMoney(null)).toBe('¥0.00')
+    expect(fmtMoney(-299.5)).toBe('-¥299.50')
     expect(fmtPct(0.131)).toBe('13.1%')
     expect(dash('')).toBe('—')
     expect(dash(0)).toBe('0')

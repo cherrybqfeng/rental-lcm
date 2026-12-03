@@ -304,3 +304,34 @@ class Document(models.Model):
     keep_years = models.PositiveSmallIntegerField(default=10)  # ≥5，到期只封存不删除
     upload_by = models.CharField(max_length=64, blank=True)
     upload_at = models.DateTimeField(auto_now_add=True)
+
+
+class ImportBatch(models.Model):
+    """存量导入批次：上传 → 字段映射 → 校验预览 → 执行（错误行阻断，整批原子入库）。"""
+    import_id = models.CharField(max_length=24, unique=True)  # IMP-YYYYMMDD-NNN
+    source = models.CharField(max_length=16)  # contract_catalog / ledger
+    filename = models.CharField(max_length=200)
+    status = models.CharField(max_length=10, default="uploaded")  # uploaded / mapped / validated / executed
+    headers = models.JSONField(default=list)
+    rows = models.JSONField(default=list)  # 解析后的原始行（字符串），执行前可反复校验
+    mapping = models.JSONField(default=dict)  # 表头 → 目标字段
+    report = models.JSONField(default=dict)  # {errors, warnings, valid, total}
+    result = models.JSONField(default=dict)  # 执行结果与三总数
+    created_by = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    executed_at = models.DateTimeField(null=True, blank=True)
+
+
+class Reconciliation(models.Model):
+    """月度对账：系统口径与源表逐分核对；差异逐项确认后签认。"""
+    month = models.CharField(max_length=7)  # YYYY-MM
+    basis = models.CharField(max_length=10)  # receivable（应收，按应付日）/ received（已收，按核销日）
+    system_total = models.DecimalField(max_digits=16, decimal_places=2)
+    source_total = models.DecimalField(max_digits=16, decimal_places=2)
+    diff = models.DecimalField(max_digits=16, decimal_places=2)
+    items = models.JSONField(default=list)  # [{tenant, system, source, diff, status, note}]
+    status = models.CharField(max_length=6, default="待确认")  # 待确认 / 已签认
+    created_by = models.CharField(max_length=64, blank=True)
+    signed_by = models.CharField(max_length=64, blank=True)
+    signed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
