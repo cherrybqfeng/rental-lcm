@@ -33,8 +33,8 @@ class ImportsView(APIView):
     perm_map = {"GET": "admin.manage", "POST": "admin.manage"}
 
     def get(self, request):
-        return Response(paginate(request, ImportBatch.objects.order_by("-id"), lambda b: {
-            "import_id": b.import_id, "source": b.source, "filename": b.filename, "status": b.status, "total": len(b.rows),
+        return Response(paginate(request, ImportBatch.objects.defer("rows", "headers", "mapping", "report").order_by("-id"), lambda b: {
+            "import_id": b.import_id, "source": b.source, "filename": b.filename, "status": b.status, "total": b.total_rows,
             "created_by": b.created_by, "created_at": timezone.localtime(b.created_at).strftime("%Y-%m-%d %H:%M"),
             "result": b.result or None}))
 
@@ -50,7 +50,7 @@ class ImportsView(APIView):
             headers, rows = imp.parse_file(f)
         except imp.ImportError_ as e:
             raise Invalid(str(e)) from None
-        b = ImportBatch.objects.create(import_id=imp.next_import_id(), source=source, filename=f.name[:200], headers=headers, rows=rows,
+        b = ImportBatch.objects.create(import_id=imp.next_import_id(), source=source, filename=f.name[:200], headers=headers, rows=rows, total_rows=len(rows),
                                        mapping=imp.auto_map(source, headers), created_by=request.user.name)
         audit(request, "新建", "import", b.import_id, note=f"上传 {f.name}（{len(rows)} 行，{source}）")
         return Response(_item(b, full=True), status=201)

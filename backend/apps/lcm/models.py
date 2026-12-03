@@ -314,6 +314,7 @@ class ImportBatch(models.Model):
     status = models.CharField(max_length=10, default="uploaded")  # uploaded / mapped / validated / executed
     headers = models.JSONField(default=list)
     rows = models.JSONField(default=list)  # 解析后的原始行（字符串），执行前可反复校验
+    total_rows = models.PositiveIntegerField(default=0)  # 行数单独存：列表页不必加载整批 rows
     mapping = models.JSONField(default=dict)  # 表头 → 目标字段
     report = models.JSONField(default=dict)  # {errors, warnings, valid, total}
     result = models.JSONField(default=dict)  # 执行结果与三总数
