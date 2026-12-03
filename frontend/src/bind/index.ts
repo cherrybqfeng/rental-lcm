@@ -11,6 +11,7 @@ import { bindWizard } from './wizard'
 import { renderAgents } from './agents'
 import { renderCommission, actionOf } from './commission'
 import { renderExits } from './exits'
+import { bindExitActions } from './exitActions'
 import { fmtMoney } from './contracts'
 
 function toast(msg: string) {
@@ -180,9 +181,21 @@ function bindCommissionActions(root: ParentNode = document) {
   })
 }
 
+let exitCtl: ReturnType<typeof bindExitActions> | null = null
+
 export async function loadExits(root: ParentNode = document) {
   const r = await api('/exits?page_size=200')
-  renderExits(root, r.items, (scene) => (window as any).exitScene?.(scene))
+  renderExits(root, r.items, (scene) => (window as any).exitScene?.(scene), (e) => exitCtl?.setCurrent(e))
+}
+
+/** 退租办理动作：发起 / 测算 / 押金 / 完成当前步 / 完结 / 取消；办完刷新退租页与合同目录 */
+function bindExits(root: ParentNode = document) {
+  exitCtl = bindExitActions(root, {
+    prompt: (m, def) => window.prompt(m, def),
+    confirm: (m) => window.confirm(m),
+    notify: toast,
+    reload: async () => { await Promise.allSettled([loadExits(root), loadContracts(root)]) },
+  })
 }
 
 /** 无权限（403）的画面：清掉原型演示内容，显示提示，避免用演示数据冒充 */
@@ -311,6 +324,7 @@ export async function initBinding() {
   bindLogin()
   bindReminderActions()
   bindContractNav()
+  bindExits()
   bindLedgerAndLogout()
   bindCommissionActions()
   if (token.get()) {

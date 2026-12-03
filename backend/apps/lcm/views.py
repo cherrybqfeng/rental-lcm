@@ -572,7 +572,10 @@ class ExitsView(APIView):
             raise Invalid("reason 须为 expiry / early / breach")
         need = {"expiry": "expired", "early": "leasing", "breach": "leasing"}[reason]
         if c.lc != need:
-            raise Illegal(f"{reason} 退租须由 {need} 状态发起，当前为 {c.lc}")
+            zh = {"leasing": "在租", "expired": "已到期", "vacating": "退租中", "terminated": "已终止", "draft": "草稿",
+                  "pending_sign": "待签约", "signed": "已签约", "amended": "在租（已变更）"}
+            rz = {"expiry": "到期退租", "early": "提前退租", "breach": "违约清退"}
+            raise Illegal(f"{rz[reason]}须从「{zh[need]}」状态的合同发起，当前为「{zh.get(c.lc, c.lc)}」")
         if c.exits.filter(status="active").exists():
             raise Conflict("该合同已有进行中的退租单")
         e = Exit.objects.create(no=next_no(Exit, "no", "TZ-"), contract=c, reason=reason, prev_lc=c.lc,

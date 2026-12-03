@@ -12,7 +12,7 @@ export function exitTip(e: Any): string {
   return `${e.no}：正在办理 ${REASON[e.reason] ?? e.reason} · 第 ${n} / 8 步「${STEPS[n - 1]}」（步骤明细仍为原型示例）`
 }
 
-export function renderExits(root: ParentNode, items: Any[], goScene: (scene: string) => void) {
+export function renderExits(root: ParentNode, items: Any[], goScene: (scene: string) => void, onSelect: (e: Any | null) => void = () => {}) {
   const sc = root.querySelector('#sc-exit')
   if (!sc) return
   const active = items.filter((e) => e.status === 'active')
@@ -32,6 +32,7 @@ export function renderExits(root: ParentNode, items: Any[], goScene: (scene: str
       bar.querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x === c))
       goScene(REASON[e.reason])
       if (tip) tip.textContent = exitTip(e)
+      onSelect(e)
     })
     return c
   })
@@ -40,4 +41,5 @@ export function renderExits(root: ParentNode, items: Any[], goScene: (scene: str
   if (chips[0]) chips[0].classList.add('on')
   if (active[0]) goScene(REASON[active[0].reason]) // 面板与高亮的 chip 同步（原型默认显示「违约清退」）
   if (tip) tip.textContent = active[0] ? exitTip(active[0]) : '当前没有进行中的退租单'
+  onSelect(active[0] ?? null)
 }
