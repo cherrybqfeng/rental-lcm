@@ -21,10 +21,11 @@ export const token = {
   clear: () => store()?.removeItem(KEY),
 }
 
-export async function api<T = any>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T = any>(path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   const t = token.get()
   if (t) headers.Authorization = `Bearer ${t}`
+  Object.assign(headers, init.headers)
   if (init.body !== undefined) headers['Content-Type'] = 'application/json'
   const res = await fetch(`/api/v1${path}`, {
     method: init.method ?? 'GET',

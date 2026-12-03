@@ -23,6 +23,8 @@ const LC: Record<string, [string, string]> = {
   terminated: ['已终止', 'b-gray'],
 }
 
+export const lcLabel = (lc: string): [string, string] => LC[lc] ?? [lc, 'b-gray']
+
 export const fmtArea = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 export const fmtMoney = (n: number) => '¥' + fmtArea(n)
 
@@ -42,6 +44,7 @@ function badge(text: string, cls: string): HTMLSpanElement {
 
 export function contractRow(c: ContractItem): HTMLTableRowElement {
   const tr = document.createElement('tr')
+  tr.dataset.no = c.contract_no
   tr.append(td(c.contract_no, 'mono'), td(c.tenant), td(c.unit_summary, 'mono'), td(fmtArea(c.area), 'num'),
     td(fmtMoney(c.monthly_rent), 'num'), td(c.rent_start, 'mono'), td(c.end_date, 'mono'))
   const [label, cls] = LC[c.lc] ?? [c.lc, 'b-gray']

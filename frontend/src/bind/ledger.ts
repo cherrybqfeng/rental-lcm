@@ -27,15 +27,18 @@ function td(text: string, cls?: string): HTMLTableCellElement {
   return c
 }
 
+export function billStatus(b: Pick<Bill, 'bill_status' | 'overdue_days'>): [string, string] {
+  return b.bill_status === 'paid' ? ['已核销', 'b-ok']
+    : b.bill_status === 'partial' ? ['部分核销', 'b-warn']
+    : b.bill_status === 'overdue' ? [`逾期 ${b.overdue_days} 天`, 'b-bad']
+    : ['待收', 'b-info']
+}
+
 export function billRow(b: Bill): HTMLTableRowElement {
   const tr = document.createElement('tr')
   const out = td(fmtMoney(b.outstanding), 'num')
   if (b.bill_status === 'overdue') out.setAttribute('style', 'color:var(--bad);font-weight:700')
-  const [label, cls] =
-    b.bill_status === 'paid' ? ['已核销', 'b-ok']
-    : b.bill_status === 'partial' ? ['部分核销', 'b-warn']
-    : b.bill_status === 'overdue' ? [`逾期 ${b.overdue_days} 天`, 'b-bad']
-    : ['待收', 'b-info']
+  const [label, cls] = billStatus(b)
   const st = document.createElement('td')
   const badge = document.createElement('span')
   badge.className = `badge ${cls}`

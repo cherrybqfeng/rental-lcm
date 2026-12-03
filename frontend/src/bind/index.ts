@@ -5,6 +5,8 @@ import { renderContracts } from './contracts'
 import { renderTenants } from './tenants'
 import { renderLedger } from './ledger'
 import { renderReminders } from './reminders'
+import { renderDetail } from './detail'
+import { bindWizard } from './wizard'
 
 function toast(msg: string) {
   let t = document.getElementById('bindToast')
@@ -42,6 +44,41 @@ async function refreshBadge() {
 
 export async function loadContracts(root: ParentNode = document) {
   renderContracts(root, await api('/contracts?page_size=200'))
+}
+
+export async function loadDetail(no: string, root: ParentNode = document) {
+  const [c, u, p] = await Promise.all([
+    api(`/contracts/${encodeURIComponent(no)}`),
+    api(`/contracts/${encodeURIComponent(no)}/units`),
+    api(`/contracts/${encodeURIComponent(no)}/payment-plan`),
+  ])
+  renderDetail(root, c, u.items, p)
+}
+
+let wizard: ReturnType<typeof bindWizard> | null = null
+
+/** 合同目录：行点击进详情；「＋ 新增合同」进向导；向导「取消」回目录 */
+export function bindContractNav(root: ParentNode = document) {
+  root.querySelector('#sc-contracts table.tb tbody')?.addEventListener('click', async (e) => {
+    const tr = (e.target as HTMLElement).closest<HTMLElement>('tr[data-no]')
+    if (!tr?.dataset.no) return
+    try {
+      await loadDetail(tr.dataset.no)
+      show('detail')
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : '网络错误，请稍后重试')
+    }
+  })
+  root.querySelector('#sc-contracts .pagehead .acts .btn-p')?.addEventListener('click', async () => {
+    if (!token.get()) return
+    show('wizard')
+    await wizard?.load()
+  })
+  root.querySelector('#sc-wizard .pagehead .acts button')?.addEventListener('click', () => show('contracts'))
+  wizard = bindWizard(root, async (no) => {
+    await Promise.allSettled([loadContracts(root)])
+    try { await loadDetail(no, root); show('detail') } catch { show('contracts') }
+  }, toast)
 }
 
 export async function loadTenants(root: ParentNode = document) {
@@ -134,6 +171,7 @@ export function bindLogin(root: ParentNode = document) {
 export async function initBinding() {
   bindLogin()
   bindReminderActions()
+  bindContractNav()
   if (token.get()) {
     try {
       const me = await api('/auth/me')
