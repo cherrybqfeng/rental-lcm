@@ -12,6 +12,7 @@ const bills = ref<Any[]>([])
 const reminders = ref<Any[]>([])
 const unread = ref(0)
 const units = ref<Any[]>([])
+const pendingChanges = ref<Any[]>([])
 
 const { loading, reload } = usePage(async () => {
   const jobs: Promise<void>[] = [
@@ -19,6 +20,7 @@ const { loading, reload } = usePage(async () => {
     api('/reminders?read=false&page_size=6').then((r) => { reminders.value = r.items; unread.value = r.unread }),
   ]
   if (can('receivable.manage')) jobs.push(api('/receivables?page_size=200').then((r) => { bills.value = r.items }))
+  if (can('approval.execute')) jobs.push(api('/changes?status=draft&page_size=20').then((r) => { pendingChanges.value = r.items }))
   if (can('unit.manage')) jobs.push(api('/units').then((r) => { units.value = r }))
   await Promise.all(jobs)
 })
@@ -82,6 +84,18 @@ const occupancy = computed(() => {
           </tbody>
         </table>
       </div>
+    </div>
+    <div v-if="can('approval.execute')" class="card t" style="margin-top:14px">
+      <div style="padding:12px 16px;border-bottom:1px solid var(--line);font-size:13.5px;font-weight:700">待审批变更单 <span class="badge b-warn">{{ pendingChanges.length }}</span></div>
+      <table class="tb">
+        <thead><tr><th>变更单</th><th>合同</th><th>承租人</th><th>类型</th><th>生效日</th><th>补充协议</th><th>申请人</th></tr></thead>
+        <tbody>
+          <tr v-for="x in pendingChanges" :key="x.no" class="row-click" @click="$router.push({ name: 'contract-detail', params: { no: x.contract_no } })">
+            <td class="mono">{{ x.no }}</td><td class="mono">{{ x.contract_no }}</td><td>{{ x.tenant }}</td><td>{{ x.type }}</td><td class="mono">{{ x.effective_at ?? '—' }}</td><td class="mono">{{ x.doc_ref || '缺' }}</td><td>{{ x.created_by }}</td>
+          </tr>
+          <tr v-if="!pendingChanges.length"><td colspan="7" class="empty">没有待审批的变更单</td></tr>
+        </tbody>
+      </table>
     </div>
     <div class="card t" style="margin-top:14px">
       <div style="padding:12px 16px;border-bottom:1px solid var(--line);font-size:13.5px;font-weight:700">未读提醒 <span class="badge b-bad">{{ unread }}</span></div>

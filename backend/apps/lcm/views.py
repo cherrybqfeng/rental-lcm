@@ -18,6 +18,7 @@ from domain.money import D, q2
 from domain.plan_engine import generate_plan, plan_total
 from domain.rent_engine import Concession, calc_quote
 
+from . import changes as chg
 from .models import (AgencyFeeRule, Agent, Change, Commission, Contract, ContractUnit, Document, Exit, Receipt,
                      Receivable, Reminder, ReminderRule, Tenant, TenantContact, Unit)
 from .services import (contract_detail, contract_item, d, get_contract, idempotent, n, next_no, paginate,
@@ -221,16 +222,6 @@ class ContractUnitsView(APIView):
                                     "start_date": d(u.start_date), "end_date": d(u.end_date),
                                     "split_from": u.split_from, "unit_status": u.unit.unit_status}
                                    for u in c.units.select_related("unit")]})
-
-
-class ChangesView(APIView):
-    perm_map = {"GET": "contract.view"}
-
-    def get(self, request, cid):
-        c = get_contract(cid)
-        return Response({"items": [{"no": x.no, "type": x.type, "status": x.status, "before_after": x.before_after,
-                                    "effective_at": d(x.effective_at), "approved_by": x.approved_by,
-                                    "doc_ref": x.doc_ref} for x in c.changes.all()]})
 
 
 class ContractReceiptsView(APIView):
@@ -889,6 +880,7 @@ def run_scan(today=None):
                     key = f"{b.bill_no}#{max(reached)}"
                     if not Reminder.objects.filter(rule_code="OVERDUE", ref_type="bill", ref_id=key).exists():
                         emit("OVERDUE", "逾期", "bill", key, f"{b.contract.tenant.name} 逾期 {od} 日 → {rem.dunning_level(od)}")
+    chg.apply_due_changes(today)  # 已批准且生效日已到的变更自动生效
     return created
 
 
@@ -1033,12 +1025,19 @@ class ApprovalsView(APIView):
             raise ApiError("NOT_FOUND", "变更单不存在", 404)
         if ch.created_by == request.user.name:
             raise ApiError("FORBIDDEN", "申请人不得审批自己的变更", 403)  # 职责分离
+        if ch.status != "draft":
+            raise Illegal(f"变更单当前为「{ch.status}」，仅草稿可审批")
+        summary = None
         if b["action"] == "approve":
             if not ch.doc_ref:
                 raise Conflict("缺补充协议编号，变更不得生效")
-            ch.status, ch.approved_by = "effective", request.user.name
+            ch.status, ch.approved_by = "approved", request.user.name
+            ch.save()
+            if ch.effective_at is None or ch.effective_at <= timezone.localdate():
+                summary = chg.apply_change(ch, request.user.name)  # 失败（冲突）会回滚整个审批
         else:
             ch.status = "rejected"
-        ch.save()
-        audit(request, "审批", "change", ch.no, note=b["action"], basis_ref=ch.doc_ref)
-        return Response({"no": ch.no, "status": ch.status})
+            ch.save()
+        audit(request, "审批", "change", ch.no, note=b["action"], basis_ref=ch.doc_ref,
+              before_after=ch.before_after if ch.status == "effective" else None)
+        return Response({"no": ch.no, "status": ch.status, "summary": summary})

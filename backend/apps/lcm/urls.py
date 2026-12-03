@@ -1,6 +1,7 @@
 from django.urls import path
 
 from . import views as v
+from . import views_changes as vc
 from . import views_import as vi
 
 urlpatterns = [
@@ -9,7 +10,11 @@ urlpatterns = [
     path("contracts/<str:cid>/transitions", v.TransitionView.as_view()),
     path("contracts/<str:cid>/payment-plan", v.PaymentPlanView.as_view()),
     path("contracts/<str:cid>/units", v.ContractUnitsView.as_view()),
-    path("contracts/<str:cid>/changes", v.ChangesView.as_view()),
+    path("contracts/<str:cid>/changes", vc.ChangesView.as_view()),
+    path("changes", vc.ChangeListView.as_view()),
+    path("changes/apply-due", vc.ChangeApplyDueView.as_view()),
+    path("changes/<str:no>", vc.ChangeDetailView.as_view()),
+    path("receivables/<str:bill_no>/edit", vc.ReceivableEditView.as_view()),
     path("contracts/<str:cid>/receipts", v.ContractReceiptsView.as_view()),
     path("contracts/<str:cid>/documents", v.DocumentsView.as_view()),
     path("quotes/calc", v.QuoteCalcView.as_view()),

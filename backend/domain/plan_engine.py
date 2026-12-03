@@ -57,7 +57,12 @@ def generate_plan(area, price, rent_start: date, end_date: date, pay_terms: str,
                   escalation=0, cap=None, base="上一年度租金") -> list[dict]:
     _, cycle = parse_pay_terms(pay_terms)
     rates = daily_rates(price, rent_start, end_date, escalation, cap, base)
-    periods, cur, seq = [], rent_start, 1
+    return periods_between(area, rates, rent_start, end_date, cycle)
+
+
+def periods_between(area, rates, start: date, end_date: date, cycle: int, seq0: int = 1) -> list[dict]:
+    """按给定日租金序列，从 start 起到 end_date 止，每 cycle 个月切一期。"""
+    periods, cur, seq = [], start, seq0
     while cur <= end_date:
         nxt = add_months(cur, cycle) - timedelta(days=1)
         pt = min(nxt, end_date)

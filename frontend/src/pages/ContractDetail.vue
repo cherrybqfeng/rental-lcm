@@ -5,9 +5,10 @@ import { api } from '../api/client'
 import PayDialog from '../components/PayDialog.vue'
 import { run, usePage } from '../composables/usePage'
 import { can } from '../stores/auth'
-import { confirmBox, formAction, toast } from '../stores/dialog'
+import { confirmBox, formAction, openForm, toast } from '../stores/dialog'
 import { NEXT_LC, billStatus, dash, fmtArea, fmtMoney, fmtPct, lcLabel, REASON, todayLocal } from '../lib/format'
 import type { PayBill } from '../lib/payments'
+import { CHANGE_HELP, CHANGE_STATUS, CHANGE_TYPES, afterPayload, baLines, typeFields } from '../lib/changes'
 import type { Any } from '../lib/forms'
 
 const props = defineProps<{ no: string }>()
@@ -69,6 +70,59 @@ async function startExit() {
     (v) => api('/exits', { method: 'POST', body: { contract_id: props.no, ...v } }), '已发起退租')
   if (r) router.push({ name: 'exits' })
 }
+const canChange = computed(() => can('contract.create', 'full') && ['leasing', 'amended'].includes(c.value?.lc))
+const canApprove = computed(() => can('approval.execute', 'full'))
+const canEditPlan = computed(() => can('plan.edit_unreconciled', 'full') && ['leasing', 'amended', 'signed', 'expired'].includes(c.value?.lc))
+
+async function newChange() {
+  const pick = await openForm({ title: '新建变更单', sub: '补充协议：先选类型', submit: '下一步', fields: [
+    { key: 'type', label: '变更类型', type: 'select', required: true, value: '租金', options: CHANGE_TYPES.map((x) => ({ value: x, label: x })) }] })
+  if (!pick) return
+  const type = pick.type as string
+  const ok = await formAction({ title: `${type}变更`, sub: CHANGE_HELP[type], submit: '提交变更单', wide: true, fields: [
+    ...typeFields(type, c.value ?? {}),
+    { key: 'effective_at', label: type === '用途' ? '生效日（可空）' : '生效日', type: 'date', required: type === '租金' || type === '付款', placeholder: 'YYYY-MM-DD' },
+    { key: 'doc_ref', label: '补充协议编号（批准前必填）', placeholder: '如 XY-2026-011' },
+    { key: 'note', label: '变更说明', full: true, maxLength: 300 }] },
+    (v) => api(`/contracts/${enc}/changes`, { method: 'POST', body: { type, after: afterPayload(type, v), effective_at: v.effective_at || undefined, doc_ref: v.doc_ref, note: v.note } }),
+    '变更单已提交，待审批')
+  if (ok) await loadTab()
+}
+async function editChange(x: Any) {
+  const ok = await formAction({ title: `补充 ${x.no}`, sub: '仅草稿可改', submit: '保存', fields: [
+    { key: 'doc_ref', label: '补充协议编号', value: x.doc_ref ?? '' },
+    { key: 'effective_at', label: '生效日', type: 'date', value: x.effective_at ?? '' },
+    { key: 'note', label: '变更说明', full: true, maxLength: 300, value: x.note ?? '' }] },
+    (v) => api(`/changes/${encodeURIComponent(x.no)}`, { method: 'PATCH', body: Object.fromEntries(Object.entries(v).filter(([k, val]) => k !== 'effective_at' || val)) }), '已保存')
+  if (ok) await loadTab()
+}
+async function decide(x: Any, action: 'approve' | 'reject') {
+  const label = action === 'approve' ? '批准' : '驳回'
+  if (!(await confirmBox(`确认${label}变更单 ${x.no}？${action === 'approve' ? '批准后若生效日已到将立即改写合同与未核销期次，不可撤销。' : ''}`, action === 'approve'))) return
+  const r = await run(() => api('/approvals', { method: 'POST', body: { ref_type: 'change', ref_id: x.no, action } }))
+  if (r && r !== true) {
+    const s = r.summary
+    toast(action === 'reject' ? '已驳回' : r.status === 'effective' ? `已生效：重算 ${s?.repriced ?? 0} 期、新增 ${s?.added ?? 0} 期、作废 ${s?.voided ?? 0} 期` : '已批准，待生效日到达后自动生效', 6000)
+    await reload()
+  }
+}
+async function applyDue() {
+  const r = await run(() => api('/changes/apply-due', { method: 'POST' }))
+  if (r && r !== true) { toast(r.applied.length ? `已生效：${r.applied.join('、')}` : '没有到期待生效的变更单'); await reload() }
+}
+async function editBill(b: Any) {
+  const ok = await formAction({ title: `编辑收款计划 · 第 ${plan.value.items.findIndex((x) => x.bill_no === b.bill_no) + 1} 期`, sub: `${b.period_from} ~ ${b.period_to} · 仅未核销期次可改，前后值写入审计`, submit: '保存', fields: [
+    { key: 'amount', label: '应收金额（元）', type: 'number', required: true, min: 0, value: String(b.amount) },
+    { key: 'due_date', label: '应付日', type: 'date', required: true, value: b.due_date },
+    { key: 'grace_days', label: '宽限天数', type: 'number', min: 0, value: String(b.grace_days ?? 0) },
+    { key: 'reason', label: '修改原因', required: true, full: true, placeholder: '如：协商减免 / 开票调整' }] },
+    (v) => api(`/receivables/${encodeURIComponent(b.bill_no)}/edit`, { method: 'PATCH', body: { amount: Number(v.amount), due_date: v.due_date, grace_days: Number(v.grace_days), reason: v.reason } }))
+  if (ok && ok !== true) {
+    toast(ok.plan_total_before != null && ok.plan_total !== ok.plan_total_before ? `已保存；计划合计 ${fmtMoney(ok.plan_total_before)} → ${fmtMoney(ok.plan_total)}` : '已保存')
+    await reload()
+  }
+}
+
 async function upload(e: Event) {
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
@@ -172,7 +226,7 @@ async function upload(e: Event) {
                 <td class="num">{{ fmtMoney(b.amount) }}</td><td class="num">{{ fmtMoney(b.received) }}</td>
                 <td class="mono">{{ b.tax_point != null ? `${+(b.tax_point * 100).toFixed(2)}%` : '—' }}</td>
                 <td><span class="badge" :class="billStatus(b)[1]">{{ billStatus(b)[0] }}</span></td>
-                <td class="op"><span v-if="b.outstanding > 0 && can('receivable.manage', 'full')" class="lnk" @click="payFor = b.bill_no">核销</span></td>
+                <td class="op"><span v-if="b.outstanding > 0 && can('receivable.manage', 'full')" class="lnk" @click="payFor = b.bill_no">核销</span><span v-if="canEditPlan && !b.received" class="lnk" style="margin-left:8px" @click="editBill(b)">编辑</span></td>
               </tr>
               <tr v-if="!plan.items.length"><td colspan="8" class="empty">尚未生成收款计划{{ canPlan ? '，可点右上角「生成收款计划」' : '' }}</td></tr>
             </tbody>
@@ -201,11 +255,29 @@ async function upload(e: Event) {
 
       <div v-show="tab === 'changes'" class="tabpane on">
         <div class="card t">
+          <div v-if="canChange || canApprove" style="padding:10px 14px;border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center">
+            <button v-if="canChange" class="btn btn-p btn-s" @click="newChange">＋ 新建变更单</button>
+            <button v-if="canApprove" class="btn btn-o btn-s" @click="applyDue">应用到期变更</button>
+            <span style="margin-left:auto;font-size:11.5px;color:#8a96ad">变更只新增、不覆盖历史；无补充协议编号不得批准；申请人不得审批自己的变更</span>
+          </div>
           <table class="tb">
-            <thead><tr><th>变更单</th><th>类型</th><th>状态</th><th>补充协议编号</th><th>生效日</th><th>审批人</th></tr></thead>
+            <thead><tr><th>变更单</th><th>类型</th><th>前后对照</th><th>生效日</th><th>补充协议编号</th><th>状态</th><th>申请人 / 审批人</th><th>操作</th></tr></thead>
             <tbody>
-              <tr v-for="x in changes" :key="x.no"><td class="mono">{{ x.no }}</td><td>{{ x.type }}</td><td><span class="badge b-info">{{ x.status }}</span></td><td class="mono">{{ dash(x.doc_ref) }}</td><td class="mono">{{ dash(x.effective_at) }}</td><td>{{ dash(x.approved_by) }}</td></tr>
-              <tr v-if="!changes.length"><td colspan="6" class="empty">暂无变更记录</td></tr>
+              <tr v-for="x in changes" :key="x.no">
+                <td class="mono">{{ x.no }}</td><td>{{ x.type }}</td>
+                <td><div v-for="l in baLines(x.before_after)" :key="l" style="font-size:12px">{{ l }}</div><div v-if="x.note" style="font-size:11px;color:#8a96ad">{{ x.note }}</div></td>
+                <td class="mono">{{ dash(x.effective_at) }}</td><td class="mono">{{ dash(x.doc_ref) }}</td>
+                <td><span class="badge" :class="CHANGE_STATUS[x.status]?.[1] ?? 'b-gray'">{{ CHANGE_STATUS[x.status]?.[0] ?? x.status }}</span></td>
+                <td>{{ dash(x.created_by) }} / {{ dash(x.approved_by) }}</td>
+                <td class="op">
+                  <template v-if="x.status === 'draft'">
+                    <span v-if="canChange" class="lnk" @click="editChange(x)">补充</span>
+                    <span v-if="canApprove" class="lnk" style="margin-left:8px" @click="decide(x, 'approve')">批准</span>
+                    <span v-if="canApprove" class="lnk" style="margin-left:8px" @click="decide(x, 'reject')">驳回</span>
+                  </template>
+                </td>
+              </tr>
+              <tr v-if="!changes.length"><td colspan="8" class="empty">暂无变更记录</td></tr>
             </tbody>
           </table>
         </div>
