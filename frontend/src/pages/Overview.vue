@@ -21,7 +21,7 @@ const { loading, reload } = usePage(async () => {
   ]
   if (can('receivable.manage')) jobs.push(api('/receivables?page_size=200').then((r) => { bills.value = r.items }))
   if (can('approval.execute')) jobs.push(api('/changes?status=draft&page_size=20').then((r) => { pendingChanges.value = r.items }))
-  if (can('unit.manage')) jobs.push(api('/units').then((r) => { units.value = r }))
+  if (can('unit.view')) jobs.push(api('/units').then((r) => { units.value = r }))
   await Promise.all(jobs)
 })
 

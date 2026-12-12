@@ -103,7 +103,7 @@ class AgencyFeeRule(models.Model):
 
 class Contract(models.Model):
     LC = ["draft", "pending_sign", "signed", "leasing", "amended", "expired", "vacating", "terminated"]
-    contract_no = models.CharField(max_length=16, unique=True)  # YYYY-NNN
+    contract_no = models.CharField(max_length=16, unique=True)  # YYYY-NNN 或 YYYY-NNN-temp
     tenant = models.ForeignKey(Tenant, on_delete=models.PROTECT)
     agent = models.ForeignKey(Agent, null=True, blank=True, on_delete=models.PROTECT)
     contract_type = models.CharField(max_length=8, default="固定租期")
@@ -155,9 +155,12 @@ class Contract(models.Model):
     remark = models.CharField(max_length=500, blank=True)
     created_by = models.CharField(max_length=64, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    # 软删除（仅草稿可删）
+    is_deleted = models.BooleanField(default=False, db_index=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        indexes = [models.Index(fields=["lc", "end_date"])]
+        indexes = [models.Index(fields=["lc", "end_date"]), models.Index(fields=["is_deleted", "lc"])]
 
 
 class ContractUnit(models.Model):
@@ -303,6 +306,8 @@ class Document(models.Model):
     signed_flag = models.BooleanField(default=False)
     file_hash = models.CharField(max_length=64)
     mongo_ref = models.CharField(max_length=40)
+    # 云端存储路径（WorkBuddy Storage）：非空时文件本体在云端，mongo_ref 记为 "cloud"。
+    cloud_path = models.TextField(blank=True, default="")
     keep_years = models.PositiveSmallIntegerField(default=10)  # ≥5，到期只封存不删除
     upload_by = models.CharField(max_length=64, blank=True)
     upload_at = models.DateTimeField(auto_now_add=True)
@@ -338,3 +343,19 @@ class Reconciliation(models.Model):
     signed_by = models.CharField(max_length=64, blank=True)
     signed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class PayTermsDict(models.Model):
+    """付款方式字典：管理员可维护，用于下拉选择和自动计算押金。"""
+    code = models.CharField(max_length=16, unique=True)  # 如：押一付一、押三付三
+    deposit_months = models.DecimalField(max_digits=3, decimal_places=1)  # 押金月数（支持0.5）
+    cycle_months = models.PositiveSmallIntegerField()  # 付款周期月数
+    is_default = models.BooleanField(default=False)
+    is_valid = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['sort_order', 'code']
+        verbose_name = '付款方式'
+        verbose_name_plural = '付款方式字典'

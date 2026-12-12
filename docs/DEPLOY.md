@@ -49,6 +49,20 @@ echo "<PAT>" | docker login ghcr.io -u <你的GitHub用户名> --password-stdin
 5. **SSL/TLS** 设为 *Full (strict)*；开启 *Always Use HTTPS*、*Bot Fight Mode*。
 6. 不要在路由器做端口映射；NAS 防火墙仅允许出站。
 
+### 2.0 企业微信单点登录与应用消息推送（可选，配置后启用）
+1. 企微管理后台建自建网页应用，记录 CorpID / AgentID / Secret；在「网页授权及 JS-SDK」配置可信域名并完成域名归属校验（域名需可公网访问，主体与企微认证主体一致）。
+2. 把 `WECOM_CORP_ID / WECOM_AGENT_ID / WECOM_SECRET / WECOM_REDIRECT_URI` 写入 `env/*.env`（示例见模板）；回调地址必须是 `https://<你的域名>/api/v1/auth/wecom/callback`，其域名/端口需与企微后台配置一致。
+3. 绑定账号：管理员执行 `python manage.py wecom_bind <企微userid> <本地username>`；确认稳定后也可设 `WECOM_AUTO_BIND=1`，由 `WECOM_DEFAULT_ROLE` 指定的角色自动建号（此时新用户无口令，仅可从企微入口登录）。
+4. 若整站受 Cloudflare Access 保护，必须为 `/api/v1/auth/wecom/*` 与站点根路径（前端 `/#/wecom/callback` 回调页）设 **Bypass**，否则企微内置浏览器会先被 Cloudflare 登录页拦截；`/admin/*`、`/exports/*`、`/imports/*` 仍保持 Access + MFA。
+5. 在企微后台把 NAS 调 API 的出网 IP 加入「企业可信 IP」；成员需在应用可见范围内。企微登录后仍走本地 RBAC，登出、停用、改密逻辑与账号口令登录一致，审计来源记为 `wecom`。
+6. 提醒推送：设 `WECOM_PUSH_ENABLED=1`，`WECOM_APP_URL` 填站点根地址（留空则从回调地址推导）。每日 08:00 的 `scheduler` 在生成站内提醒后，按规则的「角色」找**已绑定企微且启用**的成员发 textcard；只有规则 `channels` 含「企微」才推送，可在规则编辑页移除该值单独关闭。未绑定、停用或尚未改密的成员不会收到消息。
+7. 消息卡片链接是 `authorize?next=/reminders`：点击后静默授权并直达提醒页，`next` 随签名 state 传递，不接受外部拼接的跳转目标。
+8. 每次投递写入 `WecomPush` 台账（同提醒同成员只发一次）；失败最多自动尝试 3 次，可运行 `python manage.py wecom_push_retry --limit 50` 手动重投。access_token 由服务端缓存，企微报告失效时自动刷新重试。推送故障不会中断站内提醒与变更生效。
+9. prod 的 `backend` 与 `scheduler` 都必须注入同一组 `WECOM_*` 环境变量（模板已更新），否则调度容器不会推送。
+10. 通讯录对账：`WECOM_DIRECTORY_SYNC=1` 后 prod 的 `wecom-sync` 容器每 6 小时拉一次部门与成员。普通自建应用只能读**应用可见范围内**的部门/成员，所以可见范围要覆盖需要管理的成员；`user/simplelist` 不支持一次拉子部门，服务会逐部门拉取并按 userid 去重。
+11. 同步动作：按工号/账号唯一匹配建立绑定（`bound_by=directory`），**不自动建号**；调岗更新本地 `dept` 并留审计；首次同步只建快照不停用，之后从快照消失的成员视为离职 → 本地 `status=停用`、吊销全部会话令牌并留审计。
+12. 安全阈值：部门/成员列表为空，或离职比例超过 `WECOM_DIRECTORY_MAX_DEPART_RATIO`（默认 0.5）时，只写 `WecomDirectorySync` 台账、不执行停用，避免管理员调整可见范围时误伤；设 `WECOM_DIRECTORY_DISABLE_DEPARTED=0` 可完全关闭自动停用。可先跑 `python manage.py wecom_sync_directory --dry-run` 预览，`--loop --hours 6` 为容器常驻模式。
+
 ### 2.1 test 环境对公网开放（不加 Access）
 仅当 test 库**只含演示 / 脱敏数据**时使用，仍然走 Cloudflare Tunnel，不做端口映射：
 1. `env/test.env` 设 `REQUIRE_ACCESS=0`，重新 `./scripts/deploy.sh test staging`（web 容器启动时把它代入 nginx 配置；镜像默认 1，prod 不传该变量，因此 prod 永远强制 Access）。

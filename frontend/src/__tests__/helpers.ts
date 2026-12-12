@@ -31,7 +31,7 @@ export function mockApi(handlers: Record<string, Handler>) {
   return calls
 }
 
-export const ME = (perms: string[] = ['contract.view:full', 'contract.create:full', 'receivable.manage:full', 'unit.manage:full', 'exit.manage:full', 'user.view:full', 'plan.edit_unreconciled:full'], user: Record<string, any> = {}) => ({
+export const ME = (perms: string[] = ['contract.view:full', 'contract.create:full', 'receivable.manage:full', 'unit.view:full', 'unit.status_change:full', 'unit.split:full', 'exit.manage:full', 'user.view:full', 'plan.edit_unreconciled:full'], user: Record<string, any> = {}) => ({
   user: { user_id: 1, name: '张财务', role: '财务', must_change_password: false, ...user }, permissions: perms,
 })
 

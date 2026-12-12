@@ -4,6 +4,7 @@ import { auth, loadMe } from './stores/auth'
 
 export const routes = [
   { path: '/login', name: 'login', component: () => import('./pages/Login.vue'), meta: { public: true } },
+  { path: '/wecom/callback', name: 'wecom-callback', component: () => import('./pages/WecomCallback.vue'), meta: { public: true } },
   { path: '/', name: 'overview', component: () => import('./pages/Overview.vue') },
   { path: '/contracts', name: 'contracts', component: () => import('./pages/Contracts.vue') },
   { path: '/contracts/new', name: 'contract-new', component: () => import('./pages/ContractWizard.vue') },
@@ -26,6 +27,8 @@ export function createAppRouter(history: RouterHistory = createWebHashHistory())
   const router = createRouter({ history, routes })
   router.beforeEach(async (to) => {
     if (to.meta.public) {
+      // 企微回调必须完成一次性令牌交换，不能被已有令牌重定向
+      if (to.name === 'wecom-callback') return true
       // 已登录且无需改密 → 不停留在登录页
       if (token.get() && !auth.loaded) await loadMe()
       if (token.get() && auth.user && !auth.user.must_change_password) return { name: 'overview' }

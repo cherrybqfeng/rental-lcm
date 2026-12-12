@@ -34,7 +34,7 @@ describe('登录守卫与外壳', () => {
   })
 
   it('已登录：侧栏按权限显示入口；未读提醒角标', async () => {
-    mockApi({ ...common, 'GET /auth/me': () => ME(['contract.view:full', 'unit.manage:read']) })
+    mockApi({ ...common, 'GET /auth/me': () => ME(['contract.view:full', 'unit.view:read']) })
     const { w } = await mountApp('/')
     const labels = w.findAll('#mainNav a.nav').map((a) => a.text().replace(/\d+$/, ''))
     expect(labels).toEqual(['概览', '合同', '房源', '客户', '提醒'])

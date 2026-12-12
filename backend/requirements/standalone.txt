@@ -1,0 +1,11 @@
+# standalone.txt - 独立版所需依赖（无需 MySQL/MongoDB）
+# 直接列出依赖，避免从 base.txt 继承 bcrypt（编译需要 Rust）
+Django>=5.1,<5.2
+djangorestframework>=3.15,<3.16
+django-environ>=0.11
+gunicorn>=23.0
+openpyxl>=3.1
+pymongo>=4.10
+waitress>=3.0
+whitenoise>=6.8
+mongomock>=4.3

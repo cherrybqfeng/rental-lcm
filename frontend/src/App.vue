@@ -12,7 +12,7 @@ const unread = ref(0)
 
 interface Nav { name: string; label: string; perm?: string }
 const NAV: Nav[] = [
-  { name: 'overview', label: '概览' }, { name: 'contracts', label: '合同', perm: 'contract.view' }, { name: 'matrix', label: '房源', perm: 'unit.manage' },
+  { name: 'overview', label: '概览' }, { name: 'contracts', label: '合同', perm: 'contract.view' }, { name: 'matrix', label: '房源', perm: 'unit.view' },
   { name: 'tenants', label: '客户', perm: 'contract.view' }, { name: 'ledger', label: '收款台账', perm: 'receivable.manage' },
   { name: 'agents', label: '中介', perm: 'receivable.manage' }, { name: 'commissions', label: '佣金', perm: 'receivable.manage' },
   { name: 'exits', label: '退租', perm: 'exit.manage' }, { name: 'reminders', label: '提醒', perm: 'contract.view' }, { name: 'admin', label: '系统管理', perm: 'user.view' },

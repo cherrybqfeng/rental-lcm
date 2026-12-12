@@ -35,6 +35,37 @@ def get_contract(ident) -> Contract:
     return c
 
 
+def next_contract_no():
+    """合同编号：优先回收已删除草稿的临时编号；否则顺延生成新临时编号。"""
+    year = timezone.now().year
+    prefix = f"{year}-"
+
+    # 1. 回收池：已删除草稿的临时编号
+    recycled = Contract.objects.filter(
+        lc="draft",
+        is_deleted=True,
+        contract_no__startswith=prefix,
+        contract_no__endswith="-temp",
+    ).values_list("contract_no", flat=True)
+
+    recycled_list = sorted(recycled)
+    if recycled_list:
+        return recycled_list[0]
+
+    # 2. 占用集：所有未删除合同（含正式与未删除草稿临时）
+    occupied = set(
+        Contract.objects.filter(contract_no__startswith=prefix)
+        .exclude(is_deleted=True, contract_no__endswith="-temp")
+        .values_list("contract_no", flat=True)
+    )
+
+    # 3. 生成新编号
+    cnt = 1
+    while f"{prefix}{cnt:03d}" in occupied:
+        cnt += 1
+    return f"{prefix}{cnt:03d}-temp"
+
+
 def next_no(model, field, prefix):
     year = timezone.now().year
     cnt = model.objects.filter(**{f"{field}__startswith": f"{prefix}{year}-"}).count() + 1

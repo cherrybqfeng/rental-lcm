@@ -38,7 +38,7 @@ class BearerSessionAuthentication(authentication.BaseAuthentication):
         if not u.is_active or u.locked():
             raise exceptions.AuthenticationFailed("账号已停用或被锁定")
         request.audience = st.audience
-        request.audit_source = "mp" if st.audience == "mp" else "web"
+        request.audit_source = {"mp": "mp", "wecom": "wecom"}.get(st.audience, "web")
         request.session_token = st
         return u, st
 

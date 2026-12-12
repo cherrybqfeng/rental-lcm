@@ -62,6 +62,24 @@ LOGIN_LOCK_MINUTES = 15
 # 小程序令牌与 Web 同体系，独立签发（audience 区分）
 MP_TOKEN_AUDIENCE = "mp"
 
+# 企业微信自建应用（网页授权 sso）：值为空时相关接口返回 503
+WECOM_CORP_ID = env("WECOM_CORP_ID", default="")
+WECOM_AGENT_ID = env("WECOM_AGENT_ID", default="")
+WECOM_SECRET = env("WECOM_SECRET", default="")
+# 必须是企微后台登记的 OAuth 回调完整地址（含协议/域名/端口/路径）
+WECOM_REDIRECT_URI = env("WECOM_REDIRECT_URI", default="")
+WECOM_TOKEN_AUDIENCE = "wecom"
+# 默认只认已绑定账号；设为 1 才允许按 userid 自动建号
+WECOM_AUTO_BIND = env.bool("WECOM_AUTO_BIND", default=False)
+WECOM_DEFAULT_ROLE = env("WECOM_DEFAULT_ROLE", default="招商")
+# 应用消息推送：默认关闭；站点根地址留空时从 OAuth 回调地址推导
+WECOM_PUSH_ENABLED = env.bool("WECOM_PUSH_ENABLED", default=False)
+WECOM_APP_URL = env("WECOM_APP_URL", default="")
+# 通讯录同步：默认关闭；离职停用默认开启，但首次同步与异常比例不触发
+WECOM_DIRECTORY_SYNC = env.bool("WECOM_DIRECTORY_SYNC", default=False)
+WECOM_DIRECTORY_DISABLE_DEPARTED = env.bool("WECOM_DIRECTORY_DISABLE_DEPARTED", default=True)
+WECOM_DIRECTORY_MAX_DEPART_RATIO = env.float("WECOM_DIRECTORY_MAX_DEPART_RATIO", default=0.5)
+
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ["apps.accounts.auth.BearerSessionAuthentication"],
     "DEFAULT_PERMISSION_CLASSES": ["apps.accounts.permissions.RBACPermission"],

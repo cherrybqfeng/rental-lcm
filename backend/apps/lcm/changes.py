@@ -250,7 +250,10 @@ def apply_due_changes(today: date | None = None, actor: str = "系统") -> list[
 
 
 def edit_bill(b: Receivable, body: dict) -> dict:
-    """未核销期次的逐期编辑：应付日 / 金额 / 宽限天数。返回前后值。"""
+    """未核销期次的逐期编辑：应付日 / 金额 / 宽限天数。返回前后值。
+    若 body 中带有 scope='subsequent'，则同步重算后续所有未核销期次的 due_date，
+    重算间隔从 body['cycle_months'] 取（缺省沿用合同 pay_terms 中的周期）。
+    """
     if b.void:
         raise Conflict("该期已作废")
     if b.received > 0:
@@ -271,4 +274,30 @@ def edit_bill(b: Receivable, body: dict) -> dict:
     if not after:
         raise Invalid("没有要修改的字段（应付日 / 金额 / 宽限天数）")
     b.save()
+
+    # 重算后续期次的应付日
+    scope = str(body.get("scope", ""))
+    if scope == "subsequent":
+        contract = b.contract
+        try:
+            _, cycle = parse_pay_terms(contract.pay_terms)
+        except ValueError:
+            cycle = 3
+        custom_cycle = body.get("cycle_months")
+        if custom_cycle not in (None, ""):
+            try:
+                cycle = int(custom_cycle)
+            except (TypeError, ValueError):
+                pass
+        subsequent = Receivable.objects.filter(contract=contract, void=False, seq__gt=b.seq).order_by("seq")
+        cur = b.due_date
+        for r in subsequent:
+            if r.received > 0:
+                continue  # 已核销期次跳过
+            cur = add_months(cur, cycle)
+            before_due = r.due_date
+            r.due_date = cur
+            r.save(update_fields=["due_date"])
+            after.setdefault("subsequent", []).append({"bill_no": r.bill_no, "due_date": {"before": before_due.isoformat(), "after": cur.isoformat()}})
+
     return {"before": before, "after": after}

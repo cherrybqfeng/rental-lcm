@@ -12,6 +12,8 @@ export interface WizardState {
   escalationBase: string
   chips: string[]
   freeMode: string
+  payTerms: string
+  depositMonths: number
 }
 
 export const DATE_FIELDS: { key: string; label: string; required: boolean }[] = [
@@ -37,6 +39,15 @@ export const CONCESSION_OPTIONS: { label: string; c: Concession }[] = [
   { label: '押金减半', c: { kind: '押金减半' } },
 ]
 
+export const PAY_TERMS_DEFAULTS = [
+  { code: '押一付一', deposit_months: 1, cycle_months: 1 },
+  { code: '押一付三', deposit_months: 1, cycle_months: 3 },
+  { code: '押二付三', deposit_months: 2, cycle_months: 3 },
+  { code: '押三付一', deposit_months: 3, cycle_months: 1 },
+  { code: '押三付三', deposit_months: 3, cycle_months: 3 },
+  { code: '押三付六', deposit_months: 3, cycle_months: 6 },
+]
+
 export const totalArea = (s: WizardState) => s.units.reduce((a, u) => a + u.rent_area, 0)
 /** 挂牌单价（元/㎡/天）：由季度租金折算，与服务端 monthly_rent → price_day 同口径 */
 export function listPrice(s: WizardState): number {
@@ -48,12 +59,12 @@ export function nextDay(date: string): string {
   return new Date(Date.parse(date + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10)
 }
 
-export function validateWizard(s: WizardState): string[] {
+export function validateWizard(s: WizardState, full = false): string[] {
   const out: string[] = []
   if (!s.tenant) out.push('请选择客户')
-  else if (s.tenant.blacklist_flag) out.push('黑名单客户不得新建合同')
-  else if (['未查', '拒绝'].includes(s.tenant.kyc_status)) out.push('客户准入未通过')
   if (!s.units.length) out.push('请选择房号')
+  if (!full) return out
+  // 提交送审时的完整校验
   for (const f of DATE_FIELDS) {
     const v = (s.dates[f.key] ?? '').trim()
     if (f.required && !v) out.push(`请填写${f.label.split('（')[0]}`)
@@ -68,6 +79,7 @@ export function buildPayload(s: WizardState): Any {
     tenant_id: s.tenant?.tenant_id, units: s.units, escalation_rate: s.escalationPct / 100,
     rent_concessions: s.chips.map((i) => CONCESSION_OPTIONS[Number(i)]?.c).filter(Boolean),
     monthly_rent: +(s.quarterly / 3).toFixed(2), rent_free_mode: s.freeMode,
+    pay_terms: s.payTerms, deposit_months: s.depositMonths,
   }
   for (const f of DATE_FIELDS) if (s.dates[f.key]) p[f.key] = s.dates[f.key]
   return p

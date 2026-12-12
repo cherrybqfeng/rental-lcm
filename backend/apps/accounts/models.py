@@ -96,8 +96,73 @@ class SessionToken(models.Model):
     """会话令牌：服务端存储（只存 SHA-256），可吊销，登出即失效。"""
     token_hash = models.CharField(max_length=64, unique=True)
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="tokens")
-    audience = models.CharField(max_length=8, default="web")  # web / mp
+    audience = models.CharField(max_length=8, default="web")  # web / mp / wecom
     expires_at = models.DateTimeField()
     revoked = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     ip = models.GenericIPAddressField(null=True, blank=True)
+
+
+class WecomIdentity(models.Model):
+    """企业微信 userid 与本地账号的绑定关系（corp_id + userid 唯一）。"""
+    corp_id = models.CharField(max_length=64)
+    userid = models.CharField(max_length=64)
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="wecom_identities")
+    bound_at = models.DateTimeField(auto_now_add=True)
+    bound_by = models.CharField(max_length=32, default="auto")  # auto / admin / <username>
+
+    class Meta:
+        unique_together = [("corp_id", "userid")]
+
+
+class WecomToken(models.Model):
+    """企微 access_token 缓存：按 corp_id + secret 指纹失效，避免多进程重复取。"""
+    corp_id = models.CharField(max_length=64, unique=True)
+    secret_fp = models.CharField(max_length=16)
+    token = models.CharField(max_length=512)
+    expires_at = models.DateTimeField()
+
+
+class WecomDirectoryMember(models.Model):
+    """企微通讯录成员快照：跟踪调岗与离职，不存手机/邮箱等敏感字段。"""
+    corp_id = models.CharField(max_length=64)
+    userid = models.CharField(max_length=64)
+    name = models.CharField(max_length=64, blank=True)
+    dept = models.CharField(max_length=128, blank=True)  # 部门名用 / 连接
+    departments = models.JSONField(default=list)         # 部门 ID 列表
+    active = models.BooleanField(default=True)
+    last_seen_at = models.DateTimeField()
+
+    class Meta:
+        unique_together = [("corp_id", "userid")]
+
+
+class WecomDirectorySync(models.Model):
+    """每次通讯录同步的统计与错误留痕（detail 只存 userid，不存凭据）。"""
+    corp_id = models.CharField(max_length=64)
+    started_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(max_length=8, default="running")  # running / success / failed
+    departments = models.PositiveIntegerField(default=0)
+    members = models.PositiveIntegerField(default=0)
+    linked = models.PositiveIntegerField(default=0)
+    updated = models.PositiveIntegerField(default=0)
+    departed = models.PositiveIntegerField(default=0)
+    unmatched = models.PositiveIntegerField(default=0)
+    detail = models.JSONField(default=dict)
+
+
+class WecomPush(models.Model):
+    """企微提醒投递台账：一条提醒 × 一个成员只投一次，失败留痕并可重试。"""
+    reminder = models.ForeignKey("lcm.Reminder", on_delete=models.CASCADE, related_name="wecom_pushes")
+    userid = models.CharField(max_length=64)  # 企微 userid，不存任何密钥/令牌
+    status = models.CharField(max_length=8, default="pending")  # pending / sent / failed
+    msgid = models.CharField(max_length=128, blank=True)
+    error = models.CharField(max_length=300, blank=True)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        unique_together = [("reminder", "userid")]

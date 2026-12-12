@@ -76,7 +76,7 @@ function exportCsv() {
           <thead><tr><th>合同号</th><th>承租人</th><th>房号</th><th class="num">面积 ㎡</th><th class="num">月租金</th><th>起租日</th><th>到期日</th><th>状态</th><th>让利</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="c in pager.slice.value" :key="c.contract_no" class="row-click" @click="router.push({ name: 'contract-detail', params: { no: c.contract_no } })">
-              <td class="mono">{{ c.contract_no }}</td><td>{{ c.tenant }}</td><td class="mono">{{ c.unit_summary }}</td>
+              <td class="mono">{{ c.contract_no }}<span v-if="c.contract_no?.endsWith('-temp')" class="badge b-warn" style="margin-left:6px">临时</span></td><td>{{ c.tenant }}</td><td class="mono">{{ c.unit_summary }}</td>
               <td class="num">{{ fmtArea(c.area) }}</td><td class="num">{{ fmtMoney(c.monthly_rent) }}</td>
               <td class="mono">{{ c.rent_start }}</td><td class="mono">{{ c.end_date }}</td>
               <td><span class="badge" :class="lcLabel(c.lc)[1]">{{ lcLabel(c.lc)[0] }}</span></td>

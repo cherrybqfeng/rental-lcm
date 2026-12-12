@@ -5,14 +5,22 @@ import { api } from '../api/client'
 import Pager from '../components/Pager.vue'
 import { usePage } from '../composables/usePage'
 import { can } from '../stores/auth'
-import { formAction, openForm } from '../stores/dialog'
+import { formAction, openForm, toast } from '../stores/dialog'
 import { dash } from '../lib/format'
 import type { Any } from '../lib/forms'
+
+const confirmBox = async (msg: string): Promise<boolean> => {
+  return new Promise((resolve) => {
+    const ok = window.confirm(msg)
+    resolve(ok)
+  })
+}
 
 const tab = ref('acct')
 const users = ref<Any[]>([])
 const roles = ref<Any[]>([])
 const perms = ref<Record<string, Any[]>>({}) // 角色名 → 权限项
+const payTerms = ref<Any[]>([])
 const selUser = ref<number | null>(null)
 const q = ref('')
 const stFilter = ref('')
@@ -25,8 +33,8 @@ const auditAction = ref('')
 const auditDenied = ref(false)
 
 const { loading, denied, reload } = usePage(async () => {
-  const [u, r] = await Promise.all([api('/admin/users'), api('/admin/roles')])
-  users.value = u.items; roles.value = r.items
+  const [u, r, pt] = await Promise.all([api('/admin/users'), api('/admin/roles'), api('/pay-terms').catch(() => [])])
+  users.value = u.items; roles.value = r.items; payTerms.value = Array.isArray(pt) ? pt : pt.items || []
   const p: Record<string, Any[]> = {}
   await Promise.all(r.items.map(async (x: Any) => { p[x.name] = (await api(`/admin/roles/${x.role_id}/permissions`)).items }))
   perms.value = p
@@ -53,6 +61,40 @@ const cur = computed(() => users.value.find((u) => u.user_id === selUser.value) 
 const count = (s: string) => users.value.filter((u) => u.status === s).length
 const canUser = computed(() => can('user.manage', 'full'))
 const canRole = computed(() => can('role.manage', 'full'))
+const canPayTerms = computed(() => can('admin.manage', 'full'))
+
+// 付款方式字典
+async function loadPayTerms() {
+  const pt = await api('/pay-terms').catch(() => ({ items: [] }))
+  payTerms.value = Array.isArray(pt) ? pt : pt.items || []
+}
+async function addPayTerms() {
+  const r = await openForm({ title: '新增付款方式', sub: '录入付款方式编码与期次', submit: '创建', wide: true, fields: [
+    { key: 'code', label: '付款方式编码', required: true, placeholder: '如 押一付一、押二付三' },
+    { key: 'deposit_months', label: '押金月数', type: 'number', required: true, value: '3', min: 0, max: 12 },
+    { key: 'cycle_months', label: '付款周期月数', type: 'number', required: true, value: '3', min: 1, max: 12 },
+    { key: 'is_default', label: '设为默认', type: 'select', value: 'false', options: [{ value: 'true', label: '是' }, { value: 'false', label: '否' }] },
+    { key: 'sort_order', label: '排序', type: 'number', value: '0' }] },
+    (v) => api('/pay-terms', { method: 'POST', body: v }))
+  if (r) { await loadPayTerms(); toast('付款方式已创建') }
+}
+async function editPayTerms(p: Any) {
+  const r = await formAction({ title: `编辑付款方式 ${p.code}`, submit: '保存', wide: true, fields: [
+    { key: 'code', label: '付款方式编码', value: p.code, required: true },
+    { key: 'deposit_months', label: '押金月数', type: 'number', value: String(p.deposit_months), min: 0, max: 12 },
+    { key: 'cycle_months', label: '付款周期月数', type: 'number', value: String(p.cycle_months), min: 1, max: 12 },
+    { key: 'is_default', label: '设为默认', type: 'select', value: String(p.is_default), options: [{ value: 'true', label: '是' }, { value: 'false', label: '否' }] },
+    { key: 'sort_order', label: '排序', type: 'number', value: String(p.sort_order) }] },
+    (v) => api('/pay-terms', { method: 'PUT', body: { ...v, deposit_months: Number(v.deposit_months), cycle_months: Number(v.cycle_months), sort_order: Number(v.sort_order) } }))
+  if (r) { await loadPayTerms(); toast('付款方式已更新') }
+}
+async function deletePayTerms(p: Any) {
+  const ok = await confirmBox(`确认删除付款方式「${p.code}」？已关联合同不受影响。`)
+  if (!ok) return
+  await api('/pay-terms', { method: 'DELETE', body: { code: p.code } })
+  await loadPayTerms()
+  toast('付款方式已删除')
+}
 
 // 权限矩阵
 const codes = computed(() => (perms.value[roles.value[0]?.name] ?? []).map((p) => ({ code: p.code, name: p.name, sensitive: p.sensitive, need2fa: p.need_2fa })))
@@ -112,7 +154,7 @@ async function setStatus(u: Any, action: 'disable' | 'enable' | 'unlock', label:
     <div v-if="denied" class="denied">当前角色无权查看系统管理。</div>
     <template v-else>
       <div class="tabs">
-        <span v-for="[k, n] in [['acct', '账号管理'], ['role', '角色与权限'], ['perm', '权限项'], ['policy', '登录与安全策略'], ['audit', '变更留痕']]" :key="k" class="t" :class="{ on: tab === k }" @click="tab = k">{{ n }}</span>
+        <span v-for="[k, n] in [['acct', '账号管理'], ['role', '角色与权限'], ['perm', '权限项'], ['policy', '登录与安全策略'], ['audit', '变更留痕'], ['payterms', '付款方式字典']]" :key="k" class="t" :class="{ on: tab === k }" @click="tab = k">{{ n }}</span>
       </div>
 
       <!-- 账号 -->
@@ -226,28 +268,32 @@ async function setStatus(u: Any, action: 'disable' | 'enable' | 'unlock', label:
         <div style="font-size:11.5px;color:#8a96ad;margin-top:10px">策略项的在线修改（含双人复核）、IP 白名单、双因素 TOTP 校验尚未实现。</div>
       </div>
 
-      <!-- 变更留痕 -->
-      <div v-show="tab === 'audit'">
-        <div class="filters">
-          <select v-model="auditAction" class="sel" @change="auditPage = 1"><option value="">全部类型</option><option v-for="a in ['登录', '登录失败', '新建', '修改', '授权', '导出', '越权拒绝', '锁定']" :key="a">{{ a }}</option></select>
-          <span style="margin-left:auto;font-size:12px;color:#8a96ad">共 {{ auditTotal }} 条 · 留痕只增不改</span>
+      <!-- 付款方式字典 -->
+      <div v-show="tab === 'payterms'">
+        <div class="pagehead" style="margin:0 0 14px 0">
+          <div><h3 style="margin:0">付款方式字典</h3><div class="sub">新建合同时第 4 步「租金与优惠」的下拉选项来源；自动计算押金金额</div></div>
+          <div class="acts"><button v-if="canPayTerms" class="btn btn-p" @click="addPayTerms">＋ 新增付款方式</button></div>
         </div>
         <div class="card t">
-          <div v-if="auditDenied" class="empty">当前角色无权查看变更留痕。</div>
-          <table v-else class="tb">
-            <thead><tr><th>时间</th><th>操作人</th><th>类型</th><th>对象</th><th>变更内容</th><th>来源 IP</th><th>结果</th></tr></thead>
+          <table class="tb">
+            <thead><tr><th>付款方式编码</th><th class="num">押金月数</th><th class="num">付款周期月数</th><th style="text-align:center">默认</th><th style="text-align:center">排序</th><th>操作</th></tr></thead>
             <tbody>
-              <tr v-for="a in audit" :key="a.log_id">
-                <td class="mono">{{ a.acted_at }}</td><td>{{ dash(a.actor) }}</td><td><span class="badge b-info">{{ a.action }}</span></td>
-                <td>{{ `${dash(a.ref_type)} ${dash(a.ref_id)}` }}</td>
-                <td>{{ [a.note, a.before_after && Object.keys(a.before_after).length ? JSON.stringify(a.before_after) : ''].filter(Boolean).join(' ') || '—' }}</td>
-                <td class="mono">{{ dash(a.source_ip) }}</td><td><span class="badge" :class="a.result === '被拒' ? 'b-bad' : 'b-ok'">{{ a.result === '被拒' ? '被拒' : '成功' }}</span></td>
+              <tr v-for="p in payTerms" :key="p.code">
+                <td class="mono"><b>{{ p.code }}</b></td>
+                <td class="num">{{ p.deposit_months }}</td>
+                <td class="num">{{ p.cycle_months }}</td>
+                <td style="text-align:center"><span v-if="p.is_default" class="badge b-ok">是</span><template v-else>—</template></td>
+                <td style="text-align:center">{{ p.sort_order }}</td>
+                <td class="op">
+                  <button v-if="canPayTerms" class="btn btn-o btn-s" @click="editPayTerms(p)">编辑</button>
+                  <button v-if="canPayTerms" class="btn btn-w btn-s" @click="deletePayTerms(p)">删除</button>
+                </td>
               </tr>
-              <tr v-if="!audit.length"><td colspan="7" class="empty">没有留痕记录</td></tr>
+              <tr v-if="!payTerms.length"><td colspan="6" class="empty">暂无付款方式</td></tr>
             </tbody>
           </table>
-          <Pager v-if="!auditDenied" v-model:page="auditPage" :pages="Math.max(1, Math.ceil(auditTotal / 20))" :total="auditTotal" />
         </div>
+        <div style="font-size:11.5px;color:#8a96ad;margin-top:10px">默认付款方式将在新建合同时自动选中；删除仅设为无效，已关联合同不受影响。</div>
       </div>
     </template>
   </div>

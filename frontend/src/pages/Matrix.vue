@@ -20,7 +20,12 @@ const current = computed(() => units.value.filter((u) => u.block === (blocks.val
 const grid = computed(() => buildGrid(current.value))
 const rented = computed(() => units.value.filter((u) => ['在租', '退租中'].includes(u.unit_status)))
 const area = computed(() => rented.value.reduce((a, u) => a + u.rent_area, 0))
-const canEdit = computed(() => can('unit.manage', 'full'))
+const canView = computed(() => can('unit.view', 'read'))
+const canEdit = computed(() => can('unit.status_change', 'full') || can('unit.split', 'full'))
+const canStatusChange = computed(() => can('unit.status_change', 'full'))
+const canSplit = computed(() => can('unit.split', 'full'))
+const canCreate = computed(() => can('unit.create', 'full'))
+const canDelete = computed(() => can('unit.delete', 'full'))
 const LEGEND: [string, string][] = [['空置', 'b-gray'], ['在租', 'b-ok'], ['已到期', ''], ['锁定', 'b-info'], ['退租中', 'b-warn'], ['整备中', '']]
 
 async function setStatus(u: Any, to: string) {
@@ -37,6 +42,26 @@ async function split(u: Any) {
     }, '已拆分')
   if (ok) { picked.value = null; await reload() }
 }
+async function addUnit() {
+  const ok = await formAction({ title: '新建房源', sub: '填写房源基本信息后提交', submit: '新建', wide: true, fields: [
+    { key: 'unit_id', label: '房号', placeholder: '如 3|A|1204', required: true },
+    { key: 'building_id', label: '楼栋编号', placeholder: '如 B-03', required: true },
+    { key: 'block', label: '幢号', placeholder: '如 A', required: true },
+    { key: 'room', label: '房号尾号', placeholder: '如 1204', required: true },
+    { key: 'floor_num', label: '楼层', type: 'number', required: true },
+    { key: 'rent_area', label: '招租面积 ㎡', type: 'number', required: true },
+    { key: 'actual_area', label: '建筑面积 ㎡', type: 'number' },
+    { key: 'list_price', label: '挂牌单价 元/㎡/天', type: 'number' },
+    { key: 'unit_status', label: '状态', required: true, options: ['空置', '锁定', '整备中'] },
+  ] }, (v) => api('/units', { method: 'POST', body: v }), '已新建')
+  if (ok) { picked.value = null; await reload() }
+}
+async function deleteUnit(u: Any) {
+  if (!(await confirmBox(`确认删除房源 ${u.unit_id}？删除后仅标记墓碑，历史合同仍保留。`))) return
+  const url = new URL('/units', window.location.origin)
+  url.searchParams.set('unit_id', u.unit_id)
+  if (await run(() => api(url.pathname + url.search, { method: 'DELETE' }), `${u.unit_id} 已删除`)) { picked.value = null; await reload() }
+}
 </script>
 
 <template>
@@ -44,7 +69,10 @@ async function split(u: Any) {
     <div class="pagehead">
       <div><h1>出租矩阵 · 3 号楼</h1>
         <div class="sub">{{ units.length }} 间 · 已租 {{ rented.length }} 间（在租面积 {{ Math.round(area).toLocaleString('en-US') }} ㎡）· 间数出租率 {{ units.length ? ((rented.length / units.length) * 100).toFixed(1) : '0.0' }}%</div></div>
-      <div class="acts"><span v-for="b in blocks" :key="b" class="chip" :class="{ on: b === block }" style="cursor:pointer" @click="block = b">{{ b }} 幢 · {{ units.filter((u) => u.block === b).length }} 间</span></div>
+      <div class="acts">
+        <span v-for="b in blocks" :key="b" class="chip" :class="{ on: b === block }" style="cursor:pointer" @click="block = b">{{ b }} 幢 · {{ units.filter((u) => u.block === b).length }} 间</span>
+        <button v-if="canCreate" class="btn btn-p" @click="addUnit()">+ 新建房源</button>
+      </div>
     </div>
     <div v-if="denied" class="denied">当前角色无权查看房源。</div>
     <template v-else>
@@ -98,13 +126,16 @@ async function split(u: Any) {
           </div>
         </div>
         <div class="m-foot">
-          <button class="btn btn-o" @click="picked = null">关闭</button>
-          <template v-if="canEdit && ['空置', '锁定', '整备中'].includes(picked.unit_status)">
+          <div style="display:flex;gap:8px;align-items:center">
+            <button class="btn btn-o" @click="picked = null">关闭</button>
+            <button v-if="canDelete && picked" class="btn btn-d" @click="deleteUnit(picked)">删除</button>
+          </div>
+          <template v-if="canStatusChange && ['空置', '锁定', '整备中'].includes(picked.unit_status)">
             <button v-if="picked.unit_status !== '空置'" class="btn btn-o" @click="setStatus(picked, '空置')">设为空置</button>
             <button v-if="picked.unit_status !== '锁定'" class="btn btn-o" @click="setStatus(picked, '锁定')">锁定</button>
             <button v-if="picked.unit_status !== '整备中'" class="btn btn-o" @click="setStatus(picked, '整备中')">整备中</button>
-            <button v-if="picked.unit_status === '空置'" class="btn btn-o" @click="split(picked)">拆分</button>
           </template>
+          <button v-if="canSplit && picked.unit_status === '空置'" class="btn btn-o" @click="split(picked)">拆分</button>
           <span class="sp">在租 / 退租中由合同与退租流程驱动，不可手改</span>
         </div>
       </div>
