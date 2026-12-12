@@ -63,7 +63,7 @@ services:
     environment:
       DJANGO_SETTINGS_MODULE: config.settings.lan
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
-      DJANGO_ALLOWED_HOSTS: ${LAN_HOST},web,backend
+      DJANGO_ALLOWED_HOSTS: ${LAN_HOST},web,backend,127.0.0.1,localhost
       MYSQL_HOST: mysql
       MYSQL_DB: ${MYSQL_DB}
       MYSQL_USER: ${MYSQL_USER}
@@ -95,7 +95,7 @@ services:
       TZ: Asia/Shanghai
       DJANGO_SETTINGS_MODULE: config.settings.lan
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
-      DJANGO_ALLOWED_HOSTS: ${LAN_HOST}
+      DJANGO_ALLOWED_HOSTS: ${LAN_HOST},127.0.0.1,localhost
       MYSQL_HOST: mysql
       MYSQL_DB: ${MYSQL_DB}
       MYSQL_USER: ${MYSQL_USER}
@@ -103,6 +103,9 @@ services:
       MONGO_URL: mongodb://${MONGO_USER}:${MONGO_PASSWORD}@mongo:27017/?authSource=admin
     depends_on: [backend]
     networks: [app]
+    # 该容器不监听 8000，镜像自带的 HTTP 健康检查不适用
+    healthcheck:
+      disable: true
 
   # 数据库备份（镜像由 GitHub Actions 构建并推送到镜像仓库）
   backup:
