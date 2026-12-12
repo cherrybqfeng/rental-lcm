@@ -29,4 +29,11 @@ $env:ADMIN_USERNAME='admin'; $env:ADMIN_INITIAL_PASSWORD='<自拟>'; .venv\Scrip
 .venv\Scripts\python manage.py seed_demo      # 仅 DEBUG；演示数据
 .venv\Scripts\python manage.py runserver 127.0.0.1:8000   # 另开终端：cd frontend; npm run dev
 ```
+## 企业微信单点登录与提醒推送（自建应用）
+配置 `WECOM_CORP_ID / WECOM_AGENT_ID / WECOM_SECRET / WECOM_REDIRECT_URI` 后，登录页出现「企业微信登录」；企微工作台也可直接访问 `/api/v1/auth/wecom/authorize`。首次使用需绑定成员：`python manage.py wecom_bind <企微userid> <本地username>`（或设 `WECOM_AUTO_BIND=1` 自动建号）。
+
+设 `WECOM_PUSH_ENABLED=1` 后，每日提醒按规则角色推送到企微应用消息，卡片链接经 SSO 静默授权直达提醒页；投递台账与失败重投见 [docs/DEPLOY.md](docs/DEPLOY.md) §2.0 第 6–8 条。
+
+设 `WECOM_DIRECTORY_SYNC=1` 后定时同步企微通讯录可见范围内的成员：绑定/调岗/离职停用与误停保护见 [docs/DEPLOY.md](docs/DEPLOY.md) §2.0 第 10–12 条。
+
 验收记录见 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)。部署见 [docs/DEPLOY.md](docs/DEPLOY.md)；设计决策与**尚未完成的部分**见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。

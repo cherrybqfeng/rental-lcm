@@ -1,3 +1,4 @@
+import logging
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -24,6 +25,8 @@ from .models import (AgencyFeeRule, Agent, Building, Change, Commission, Contrac
 from .services import (contract_detail, contract_item, d, get_contract, idempotent, n, next_no, paginate,
                        receivable_item)
 
+log = logging.getLogger(__name__)
+
 
 def _date(v, field):
     try:
@@ -47,6 +50,7 @@ class ContractsView(APIView):
     def get(self, request):
         q = request.query_params
         qs = Contract.objects.select_related("tenant", "agent").order_by("-id")
+        qs = qs.filter(is_deleted=False)
         if q.get("status"):
             qs = qs.filter(lc=q["status"])
         if q.get("keyword"):
@@ -118,7 +122,15 @@ class ContractsView(APIView):
             quote = {"monthly_rent": D(str(b.get("monthly_rent", 0))), "ner": D(0), "concession_rate": D(0), "warn": None, "yearly": []}
         else:
             quote = calc_quote(area, price, rent_start, end, esc, concessions=_concessions(concessions))
-        deposit_months = D(str(b.get("deposit_months", 3)))
+        # 付款方式以字典为准：押金月数取字典值，允许前端覆盖，范围 0–6
+        pay_terms = str(b.get("pay_terms") or "押三付三")
+        pt = PayTermsDict.objects.filter(code=pay_terms, is_active=True).first()
+        if pt:
+            pay_terms = pt.code
+        elif PayTermsDict.objects.exists() and not is_draft:
+            # 字典已配置但查无此项：视为非法付款方式（字典为空时放行，兼容未初始化环境）
+            raise Invalid("付款方式不存在或已失效")
+        deposit_months = D(str(b.get("deposit_months", pt.deposit_months if pt else 3)))
         if not 0 <= deposit_months <= 6:
             raise Invalid("deposit_months 范围 0–6")
         c = Contract.objects.create(
@@ -128,7 +140,7 @@ class ContractsView(APIView):
             acceptance_date=_date(b.get("acceptance_date"), "acceptance_date"),
             rent_start=rent_start, end_date=end, price_day=price, monthly_rent=quote.monthly_rent,
             escalation_rate=esc, deposit_months=deposit_months, deposit_amount=q2(quote.monthly_rent * deposit_months),
-            pay_terms=b.get("pay_terms", "押三付三"), rent_concessions=concessions, ner=quote.ner,
+            pay_terms=pay_terms, rent_concessions=concessions, ner=quote.ner,
             concession_rate=quote.concession_rate, created_by=request.user.name, lc="draft",
             rent_free_mode=b.get("rent_free_mode", ""), rent_free_clawback=b.get("rent_free_clawback", ""),
             account_tail=b.get("account_tail", ""))
@@ -142,7 +154,7 @@ class ContractsView(APIView):
 
 
 class ContractDetailView(APIView):
-    perm_map = {"GET": "contract.view", "PATCH": "contract.create"}
+    perm_map = {"GET": "contract.view", "PATCH": "contract.create", "DELETE": "contract.create"}
 
     def get(self, request, cid):
         return Response(contract_detail(get_contract(cid)))
@@ -153,13 +165,82 @@ class ContractDetailView(APIView):
         if c.lc not in ("draft", "pending_sign"):
             raise Conflict("仅草稿 / 待签约状态可直接编辑；其余须走变更单")
         before = {}
-        for f in ("remark", "pay_terms"):
-            if f in request.data:
-                before[f] = [getattr(c, f), request.data[f]]
-                setattr(c, f, request.data[f])
+        allowed = {"remark", "pay_terms", "tenant_id", "area", "rent_start", "end_date",
+                   "monthly_rent", "price_day", "escalation_rate", "escalation_base", "deposit_months",
+                   "agent_id", "tax_included", "tax_point", "account_tail", "sign_mode",
+                   "notice_address", "renew_notice_days", "risk_level"}
+        for f in allowed:
+            if f not in request.data:
+                continue
+            v = request.data[f]
+            if f == "tenant_id":
+                t = Tenant.objects.filter(tenant_id=v).first()
+                if not t:
+                    raise Invalid("客户不存在")
+                before[f] = [c.tenant_id, t.tenant_id]
+                c.tenant = t
+            elif f == "area":
+                before[f] = [float(c.area), float(v)]
+                c.area = v
+            elif f == "rent_start":
+                before[f] = [str(c.rent_start), v]
+                c.rent_start = v
+            elif f == "end_date":
+                before[f] = [str(c.end_date), v]
+                c.end_date = v
+            elif f == "monthly_rent":
+                before[f] = [float(c.monthly_rent), float(v)]
+                c.monthly_rent = v
+            elif f == "price_day":
+                before[f] = [float(c.price_day) if c.price_day is not None else None, float(v) if v is not None else None]
+                c.price_day = v
+            elif f == "escalation_rate":
+                before[f] = [float(c.escalation_rate), float(v)]
+                c.escalation_rate = v
+            elif f == "agent_id":
+                a = Agent.objects.filter(agent_id=v).first() if v else None
+                before[f] = [c.agent_id, a.agent_id if a else None]
+                c.agent = a
+            elif f == "tax_included":
+                before[f] = [c.tax_included, bool(v)]
+                c.tax_included = bool(v)
+            elif f == "tax_point":
+                before[f] = [float(c.tax_point), float(v) / 100 if v is not None else None]
+                c.tax_point = D(str(v)) / 100 if v is not None else None
+            elif f == "account_tail":
+                before[f] = [c.account_tail, str(v)[:4]]
+                c.account_tail = str(v)[:4]
+            elif f == "sign_mode":
+                before[f] = [c.sign_mode, str(v)]
+                c.sign_mode = str(v)
+            elif f == "notice_address":
+                before[f] = [c.notice_address, str(v)]
+                c.notice_address = str(v)
+            elif f == "renew_notice_days":
+                before[f] = [c.renew_notice_days, int(v)]
+                c.renew_notice_days = int(v)
+            elif f == "risk_level":
+                before[f] = [c.risk_level, str(v)]
+                c.risk_level = str(v)
+            else:
+                before[f] = [str(getattr(c, f, "")), str(v)]
+                setattr(c, f, v)
         c.save()
         audit(request, "修改", "contract", c.contract_no, before_after=before)
         return Response(contract_detail(c))
+
+    @transaction.atomic
+    def delete(self, request, cid):
+        c = get_contract(cid)
+        if c.lc != "draft":
+            raise Conflict("仅草稿合同可删除")
+        if c.is_deleted:
+            raise Conflict("该草稿已删除")
+        c.is_deleted = True
+        c.deleted_at = timezone.localdate()
+        c.save(update_fields=["is_deleted", "deleted_at"])
+        audit(request, "删除", "contract", c.contract_no, note="删除草稿，临时编号已回收")
+        return Response(status=204)
 
 
 class TransitionView(APIView):
@@ -175,8 +256,9 @@ class TransitionView(APIView):
             sm.check(c.lc, to, c.prev_lc)
         except sm.IllegalTransition as e:
             raise Illegal(str(e))
-        if to == "signed" and not c.documents.filter(signed_flag=True).exists():
-            raise Conflict("主合同签署版缺失，不得进入 signed")
+        if to in ("signed", "leasing") and not c.documents.filter(signed_flag=True).exists():
+            raise Conflict(f"主合同签署版缺失，不得进入 {to}")
+
         before = c.lc
         c.lc = to
         if to == "leasing":
@@ -202,11 +284,20 @@ class PaymentPlanView(APIView):
         if c.receivables.filter(received__gt=0, void=False).exists():
             raise Conflict("已有核销记录，不可整体重新生成；请逐期编辑未核销期次")
         c.receivables.filter(void=False).update(void=True)  # 旧计划作废不删
+        # 支持自定义起付日期与付款周期（月/季/年）；缺省沿用合同 pay_terms
+        start_date = _date(request.data.get("start_date"), "start_date") or c.rent_start
+        cycle_months = request.data.get("cycle_months")
+        try:
+            cycle_months = int(cycle_months) if cycle_months is not None else None
+        except (TypeError, ValueError):
+            cycle_months = None
         periods = generate_plan(c.area, c.price_day, c.rent_start, c.end_date, c.pay_terms,
-                                c.escalation_rate, c.escalation_cap, c.escalation_base)
+                                c.escalation_rate, c.escalation_cap, c.escalation_base,
+                                start_date=start_date, cycle_months=cycle_months)
         total = plan_total(periods)
         if total <= 0:
             raise Invalid("收款计划合计须 > 0")
+        # 押金不单独生成期次：押金金额记在合同 deposit_amount，退租时结算
         for p in periods:
             Receivable.objects.create(
                 bill_no=f"BL-{p['period_from']:%Y%m}-{c.id:04d}{p['seq']:02d}", contract=c, seq=p["seq"],
@@ -434,7 +525,7 @@ class TenantDetailView(APIView):
 
 class UnitStatusView(APIView):
     """房源状态手工调整：仅 空置 / 锁定 / 整备中 之间切换；在租与退租中由合同流程驱动，不可手改。"""
-    perm_map = {"PATCH": "unit.manage"}
+    perm_map = {"PATCH": "unit.edit"}
 
     @transaction.atomic
     def patch(self, request, unit_id):
@@ -454,7 +545,7 @@ class UnitStatusView(APIView):
 
 
 class UnitsView(APIView):
-    perm_map = {"GET": "unit.manage"}
+    perm_map = {"GET": "unit.view", "POST": "unit.create", "DELETE": "unit.delete"}
 
     def get(self, request):
         qs = Unit.objects.filter(is_deleted=False).order_by("floor_num", "room")
@@ -476,9 +567,52 @@ class UnitsView(APIView):
                         "rent_start": d(c.rent_start) if c else None, "end_date": d(c.end_date) if c else None})
         return Response(out)
 
+    @transaction.atomic
+    def post(self, request):
+        b = request.data
+        for f in ("unit_id", "building_id", "block", "room", "floor_num", "rent_area"):
+            if not b.get(f):
+                raise Invalid(f"缺少必填字段 {f}")
+        if Unit.objects.filter(unit_id=b["unit_id"], is_deleted=False).exists():
+            raise Conflict(f"房号 {b['unit_id']} 已存在")
+        building = Building.objects.filter(building_id=b["building_id"]).first()
+        if not building:
+            raise Invalid(f"楼栋 {b['building_id']} 不存在")
+        u = Unit.objects.create(
+            unit_id=b["unit_id"],
+            building=building,
+            block=b["block"],
+            room=b["room"],
+            floor_num=int(b["floor_num"]),
+            rent_area=D(str(b["rent_area"])),
+            unit_status=b.get("unit_status", "空置"),
+            list_price=D(str(b["list_price"])) if b.get("list_price") else None,
+            actual_area=D(str(b["actual_area"])) if b.get("actual_area") else None,
+        )
+        audit(request, "新建", "unit", u.unit_id, before_after={"unit_id": [None, u.unit_id], "rent_area": [None, n(u.rent_area)]})
+        return Response({"unit_id": u.unit_id, "block": u.block, "room": u.room, "floor_num": u.floor_num,
+                        "rent_area": n(u.rent_area), "unit_status": u.unit_status}, status=201)
+
+    @transaction.atomic
+    def delete(self, request):
+        unit_id = request.query_params.get("unit_id")
+        if not unit_id:
+            raise Invalid("缺少 unit_id")
+        u = Unit.objects.filter(unit_id=unit_id, is_deleted=False).first()
+        if not u:
+            raise ApiError("NOT_FOUND", "房源不存在", 404)
+        if u.unit_status in ("在租", "退租中"):
+            raise Conflict(f"房源当前为「{u.unit_status}」，不可删除")
+        if ContractUnit.objects.filter(unit=u, contract__lc__in=["signed", "leasing", "amended", "expired", "vacating"]).exists():
+            raise Conflict("该房源存在未终止合同关联，不可删除")
+        u.is_deleted = True
+        u.save(update_fields=["is_deleted"])
+        audit(request, "删除", "unit", u.unit_id)
+        return Response({"unit_id": u.unit_id, "deleted": True})(out)
+
 
 class UnitSplitView(APIView):
-    perm_map = {"POST": "unit.manage"}
+    perm_map = {"POST": "unit.split"}
 
     @transaction.atomic
     def post(self, request, unit_id):
@@ -961,7 +1095,7 @@ class ExitCancelView(APIView):
 def _ensure_rules():
     if not ReminderRule.objects.exists():
         for code, (name, lead, ch) in rem.RULES.items():
-            ReminderRule.objects.create(code=code, name=name, lead_days=lead, channels=ch,
+            ReminderRule.objects.create(code=code, name=name, lead_days=lead, channels=ch + ["企微"],
                                         roles=["招商", "财务"] if "OVERDUE" in code or "RENT" in code else ["招商"])
 
 
@@ -1027,13 +1161,16 @@ def run_scan(today=None):
     _ensure_rules()
     today = today or timezone.localdate()
     created = 0
+    new_ids = []
     rules = {r.code: r for r in ReminderRule.objects.filter(enabled=True)}
 
     def emit(code, cat, ref_type, ref_id, title):
         nonlocal created
-        _, new = Reminder.objects.get_or_create(rule_code=code, ref_type=ref_type, ref_id=ref_id, fire_date=today,
-                                                defaults={"category": cat, "title": title})
-        created += int(new)
+        obj, new = Reminder.objects.get_or_create(rule_code=code, ref_type=ref_type, ref_id=ref_id, fire_date=today,
+                                                  defaults={"category": cat, "title": title})
+        if new:
+            created += 1
+            new_ids.append(obj.id)
 
     if r := rules.get("CONTRACT_EXPIRY"):
         for c in Contract.objects.filter(lc__in=["leasing", "amended"]).select_related("tenant"):
@@ -1055,6 +1192,14 @@ def run_scan(today=None):
                     if not Reminder.objects.filter(rule_code="OVERDUE", ref_type="bill", ref_id=key).exists():
                         emit("OVERDUE", "逾期", "bill", key, f"{b.contract.tenant.name} 逾期 {od} 日 → {rem.dunning_level(od)}")
     chg.apply_due_changes(today)  # 已批准且生效日已到的变更自动生效
+    if new_ids:
+        try:
+            from apps.accounts import wecom_notify  # 延迟导入，避免与 accounts 形成模块环
+            stats = wecom_notify.push(new_ids)
+            if stats.get("sent") or stats.get("failed"):
+                log.info("企微提醒推送: sent=%s failed=%s", stats["sent"], stats["failed"])
+        except Exception:  # 推送故障不影响站内提醒与变更生效
+            log.exception("企业微信提醒推送失败")
     return created
 
 
@@ -1070,25 +1215,60 @@ class DocumentsView(APIView):
     perm_map = {"GET": "contract.view", "POST": "contract.create"}
     MAX = 15 * 1024 * 1024
 
+    ALLOWED_MIME = ("application/pdf", "image/png", "image/jpeg")
+
     def get(self, request, cid):
         c = get_contract(cid)
         return Response({"items": [{"doc_id": x.doc_id, "name": x.name, "doc_type": x.doc_type, "version": x.version,
                                     "signed_flag": x.signed_flag, "size": x.size, "sha256": x.file_hash,
+                                    "cloud_path": x.cloud_path,
                                     "upload_at": timezone.localtime(x.upload_at).strftime("%Y-%m-%d")} for x in c.documents.all()]})
 
     @transaction.atomic
     def post(self, request, cid):
+        """两种模式：
+        1) 云端：前端先上传到 WorkBuddy Storage，再以 JSON 登记元数据（cloud_path 必填）。
+           文件本体在云端，Django 只存元数据，复用现有 RBAC / 审计 / 签署版唯一约束。
+        2) 本地兼容：multipart file 上传，仍走 mongomock（未接云服务的部署）。
+        """
         c = get_contract(cid)
+        signed = str(request.data.get("signed_flag", "")).lower() == "true"
+        if signed and c.documents.filter(signed_flag=True).exists():
+            raise Conflict("签署版唯一，不可覆盖")
+
+        cloud_path = str(request.data.get("cloud_path") or "").strip()
+        if cloud_path:
+            # 只接受云端 SDK 生成的 users/ 或 shared/ 路径，拒绝任意字符串
+            if not (cloud_path.startswith("users/") or cloud_path.startswith("shared/")):
+                raise Invalid("云端路径格式非法")
+            name = str(request.data.get("name") or "").strip()[:200]
+            mime = str(request.data.get("mime") or "")
+            try:
+                size = int(request.data.get("size") or 0)
+            except (TypeError, ValueError):
+                raise Invalid("文件大小非法")
+            sha = str(request.data.get("sha256") or "").strip()[:64]
+            if not name or not sha or size <= 0:
+                raise Invalid("缺少文件元数据")
+            if size > self.MAX:
+                raise Invalid("文件超过 15MB 上限")
+            if mime not in self.ALLOWED_MIME:
+                raise Invalid("仅支持 PDF / PNG / JPG")
+            doc = Document.objects.create(
+                doc_id=f"D-{c.contract_no}-{c.documents.count() + 1:02d}", contract=c, name=name,
+                doc_type=request.data.get("doc_type", "主合同"), mime=mime, size=size,
+                signed_flag=signed, file_hash=sha, mongo_ref="cloud", cloud_path=cloud_path,
+                upload_by=request.user.name)
+            audit(request, "新建", "document", doc.doc_id, before_after={"sha256": sha, "storage": "cloud"})
+            return Response({"doc_id": doc.doc_id, "sha256": sha, "storage": "cloud"}, status=201)
+
         f = request.FILES.get("file")
         if not f:
             raise Invalid("缺少文件")
         if f.size > self.MAX:
             raise Invalid("文件超过 15MB 上限")
-        if f.content_type not in ("application/pdf", "image/png", "image/jpeg"):
+        if f.content_type not in self.ALLOWED_MIME:
             raise Invalid("仅支持 PDF / PNG / JPG")
-        signed = str(request.data.get("signed_flag", "")).lower() == "true"
-        if signed and c.documents.filter(signed_flag=True).exists():
-            raise Conflict("签署版唯一，不可覆盖")
         stored = docstore.put(f.read(), f.name, f.content_type)
         doc = Document.objects.create(
             doc_id=f"D-{c.contract_no}-{c.documents.count() + 1:02d}", contract=c, name=f.name,

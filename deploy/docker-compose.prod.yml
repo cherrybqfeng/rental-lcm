@@ -53,6 +53,17 @@ services:
       MYSQL_PASSWORD: ${MYSQL_PASSWORD}
       MONGO_URL: mongodb://${MONGO_USER}:${MONGO_PASSWORD}@mongo:27017/?authSource=admin
       SESSION_TTL_HOURS: "12"
+      WECOM_CORP_ID: ${WECOM_CORP_ID:-}
+      WECOM_AGENT_ID: ${WECOM_AGENT_ID:-}
+      WECOM_SECRET: ${WECOM_SECRET:-}
+      WECOM_REDIRECT_URI: ${WECOM_REDIRECT_URI:-}
+      WECOM_AUTO_BIND: ${WECOM_AUTO_BIND:-0}
+      WECOM_DEFAULT_ROLE: ${WECOM_DEFAULT_ROLE:-招商}
+      WECOM_PUSH_ENABLED: ${WECOM_PUSH_ENABLED:-0}
+      WECOM_APP_URL: ${WECOM_APP_URL:-}
+      WECOM_DIRECTORY_SYNC: ${WECOM_DIRECTORY_SYNC:-0}
+      WECOM_DIRECTORY_DISABLE_DEPARTED: ${WECOM_DIRECTORY_DISABLE_DEPARTED:-1}
+      WECOM_DIRECTORY_MAX_DEPART_RATIO: ${WECOM_DIRECTORY_MAX_DEPART_RATIO:-0.5}
     depends_on:
       mysql: {condition: service_healthy}
       mongo: {condition: service_healthy}
@@ -74,6 +85,38 @@ services:
       MYSQL_USER: ${MYSQL_USER}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD}
       MONGO_URL: mongodb://${MONGO_USER}:${MONGO_PASSWORD}@mongo:27017/?authSource=admin
+      # 提醒推送由 scheduler 触发，必须带上同一组企微配置
+      WECOM_CORP_ID: ${WECOM_CORP_ID:-}
+      WECOM_AGENT_ID: ${WECOM_AGENT_ID:-}
+      WECOM_SECRET: ${WECOM_SECRET:-}
+      WECOM_REDIRECT_URI: ${WECOM_REDIRECT_URI:-}
+      WECOM_PUSH_ENABLED: ${WECOM_PUSH_ENABLED:-0}
+      WECOM_APP_URL: ${WECOM_APP_URL:-}
+    depends_on: [backend]
+    networks: [app]
+
+  wecom-sync:
+    <<: *restart
+    image: ${REGISTRY}/rental-lcm-backend:${IMAGE_TAG}
+    # 每 6 小时通讯录对账：绑定 / 调岗 / 离职停用（安全阈值见 env）
+    command: ["python", "manage.py", "wecom_sync_directory", "--loop", "--hours", "6"]
+    environment:
+      TZ: Asia/Shanghai
+      DJANGO_SETTINGS_MODULE: config.settings.prod
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
+      DJANGO_ALLOWED_HOSTS: ${PUBLIC_HOST}
+      MYSQL_HOST: mysql
+      MYSQL_DB: ${MYSQL_DB}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MONGO_URL: mongodb://${MONGO_USER}:${MONGO_PASSWORD}@mongo:27017/?authSource=admin
+      WECOM_CORP_ID: ${WECOM_CORP_ID:-}
+      WECOM_AGENT_ID: ${WECOM_AGENT_ID:-}
+      WECOM_SECRET: ${WECOM_SECRET:-}
+      WECOM_REDIRECT_URI: ${WECOM_REDIRECT_URI:-}
+      WECOM_DIRECTORY_SYNC: ${WECOM_DIRECTORY_SYNC:-0}
+      WECOM_DIRECTORY_DISABLE_DEPARTED: ${WECOM_DIRECTORY_DISABLE_DEPARTED:-1}
+      WECOM_DIRECTORY_MAX_DEPART_RATIO: ${WECOM_DIRECTORY_MAX_DEPART_RATIO:-0.5}
     depends_on: [backend]
     networks: [app]
 

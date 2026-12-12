@@ -22,7 +22,7 @@ export const lcLabel = (lc: string): [string, string] => LC[lc] ?? [lc, 'b-gray'
 /** 合同可手动流转到的下一状态（退租 / 终止由退租单流程驱动，不在此列） */
 export const NEXT_LC: Record<string, { to: string; label: string }[]> = {
   draft: [{ to: 'pending_sign', label: '提交送审' }],
-  pending_sign: [{ to: 'signed', label: '确认签署（须已上传签署版扫描件）' }],
+  pending_sign: [{ to: 'signed', label: '确认签署' }],
   signed: [{ to: 'leasing', label: '起租生效' }],
   leasing: [{ to: 'expired', label: '标记已到期' }],
 }

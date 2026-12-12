@@ -13,3 +13,15 @@ deploy/env/*.env
 age-key*.txt
 .DS_Store
 deploy/demo-data/out/
+
+# PyInstaller 打包产物
+build/
+dist/
+*.spec
+*.exe
+standalone.sqlite3
+static_dist/
+
+# collectstatic 产物与本地库备份
+backend/static/
+*.sqlite3.bak-*

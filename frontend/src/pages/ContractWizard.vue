@@ -14,6 +14,7 @@ const STEPS = ['客户', '房源', '租期与日期', '租金与优惠', '确认
 const step = ref(1)
 const tenants = ref<Any[]>([])
 const units = ref<Any[]>([])
+const payTermsList = ref<Any[]>([])
 const tq = ref('')
 const tLevel = ref('')
 const s = reactive<WizardState>({ tenant: null, units: [], dates: { sign_date: todayLocal() }, quarterly: 0, escalationPct: 0, escalationBase: '上一年度租金', chips: [], freeMode: '', payTerms: '押三付三', depositMonths: 3 })
@@ -21,7 +22,6 @@ const quarterlyText = ref('')
 const quote = ref<Any | null>(null)
 const submitting = ref(false)
 let idem = ''
-const payTermsList = ref<Any[]>([])
 
 const { loading, reload } = usePage(async () => {
   const [t, u, d] = await Promise.all([api('/tenants?page_size=200'), api('/units').catch(() => []), api('/dict-items?type_code=pay_terms').catch(() => ({ items: [] }))])
@@ -44,7 +44,8 @@ watch(() => s.payTerms, updateDepositFromDict)
 const shownTenants = computed(() => tenants.value.filter((t) => (!tq.value || `${t.name}${t.contact}${t.tenant_id}`.includes(tq.value)) && (!tLevel.value || t.credit_level === tLevel.value)))
 const selectable = computed(() => units.value.filter((u) => !['在租', '退租中'].includes(u.unit_status)))
 const errors = computed(() => validateWizard(s))
-const tenantBlock = computed(() => (!s.tenant ? '' : s.tenant.blacklist_flag ? '黑名单客户不得新建合同' : ['未查', '拒绝'].includes(s.tenant.kyc_status) ? `客户准入「${s.tenant.kyc_status}」，不得新建合同` : ''))
+const tenantWarn = computed(() => (!s.tenant ? '' : s.tenant.blacklist_flag ? '黑名单客户，签约前建议确认' : ['未查', '拒绝'].includes(s.tenant.kyc_status) ? `客户准入「${s.tenant.kyc_status}」，建议复核` : ''))
+const depositAmount = computed(() => s.depositMonths * (s.quarterly / 3))
 
 function pickUnit(u: Any) {
   if (u.unit_status !== '空置') return
@@ -72,7 +73,12 @@ watch(() => [listPrice(s), s.dates.rent_start, s.dates.end_date, s.escalationPct
       escalation: s.escalationPct / 100, concessions: s.chips.map((i) => CONCESSION_OPTIONS[Number(i)].c) } }).catch(() => null)
   }, 300)
 })
-watch(() => JSON.stringify([s.tenant?.tenant_id, s.units, s.dates, s.quarterly, s.escalationPct, s.chips]), () => (idem = ''))
+// 付款方式联动更新押金月数
+watch(() => s.payTerms, (code) => {
+  const found = payTermsList.value.find((p: Any) => p.code === code)
+  if (found) s.depositMonths = Number(found.deposit_months)
+})
+watch(() => JSON.stringify([s.tenant?.tenant_id, s.units, s.dates, s.quarterly, s.escalationPct, s.chips, s.payTerms, s.depositMonths]), () => (idem = ''))
 
 async function createTenant() {
   const ok = await formAction({ title: '新增客户', sub: '公司必填信用代码；个人必填证件号（脱敏存储）', submit: '创建客户', wide: true, fields: [
@@ -91,12 +97,12 @@ async function createTenant() {
 }
 
 const stepOk = computed(() => {
-  if (step.value === 1) return !!s.tenant && !tenantBlock.value
+  if (step.value === 1) return !!s.tenant
   if (step.value === 2) return s.units.length > 0
   if (step.value === 4) return !!(s.payTerms && s.depositMonths > 0)
   return true
 })
-function next() { if (stepOk.value) step.value = Math.min(step.value + 1, 5); else toast(step.value === 1 ? tenantBlock.value || '请选择客户' : '请至少选择一个空置房号') }
+function next() { if (stepOk.value) step.value = Math.min(step.value + 1, 5); else toast(step.value === 1 ? '请选择客户' : '请至少选择一个空置房号') }
 
 async function submit() {
   if (errors.value.length) { toast(errors.value[0]); return }
@@ -182,12 +188,12 @@ async function saveDraft() {
           <span class="dt">客户编号</span><span class="dv mono">{{ s.tenant.tenant_id }}</span><span></span>
           <span class="dt">类型 / 信用代码</span><span class="dv mono">{{ s.tenant.tenant_type }} · {{ s.tenant.credit_code || s.tenant.id_no || '—' }}</span><span></span>
           <span class="dt">法定代表人</span><span class="dv">{{ s.tenant.legal_rep || '—' }}</span><span></span>
-          <span class="dt">准入结论</span><span class="dv">{{ s.tenant.kyc_status }}</span><span class="badge" :class="tenantBlock ? 'b-bad' : 'b-ok'">{{ tenantBlock ? '不可签约' : '可签约' }}</span>
+          <span class="dt">准入结论</span><span class="dv">{{ s.tenant.kyc_status }}</span><span class="badge" :class="s.tenant.blacklist_flag ? 'b-bad' : (['未查','拒绝'].includes(s.tenant.kyc_status) ? 'b-warn' : 'b-ok')">{{ s.tenant.blacklist_flag ? '黑名单' : (['未查','拒绝'].includes(s.tenant.kyc_status) ? '未准入' : '可签约') }}</span>
           <span class="dt">主要联系人</span><span class="dv">{{ s.tenant.contact || '—' }} {{ s.tenant.phone }}</span><span></span>
           <span class="dt">未收合计</span><span class="dv mono">{{ fmtMoney(s.tenant.outstanding) }}</span><span></span>
         </div>
         <div v-else class="empty">点击左侧客户行选择</div>
-        <div v-if="tenantBlock" class="warnbar" style="margin-top:10px">{{ tenantBlock }}</div>
+        <div v-if="tenantWarn" class="warnbar" style="margin-top:10px">{{ tenantWarn }}</div>
         <div v-else-if="s.tenant?.outstanding > 0" class="warnbar" style="margin-top:10px">该客户有未收款项，签约前建议清欠或走特批。</div>
       </div>
     </div>
@@ -238,6 +244,9 @@ async function saveDraft() {
         <h3>第 4 步 · 租金与优惠</h3>
         <div class="f-grid">
           <div><label>季度租金（元/季，不含税）<span class="req">*</span></label><input v-model="quarterlyText" inputmode="decimal" placeholder="如 114062.5" /></div>
+          <div><label>付款方式</label><select v-model="s.payTerms"><option v-for="pt in payTermsList" :key="pt.code" :value="pt.code">{{ pt.code }}（押{{ pt.deposit_months }}付{{ pt.cycle_months }}）</option></select></div>
+          <div><label>押金月数</label><input :value="s.depositMonths" readonly /></div>
+          <div><label>押金金额（元）</label><input :value="fmtMoney(depositAmount)" readonly /></div>
           <div><label>计租面积（㎡）</label><input :value="fmtArea(totalArea(s))" readonly /></div>
           <div><label>每年递增（%）</label><input v-model.number="s.escalationPct" inputmode="decimal" placeholder="如 5" /></div>
           <div><label>递增基数</label><select v-model="s.escalationBase"><option>上一年度租金</option><option>首年租金</option></select></div>
@@ -307,8 +316,12 @@ async function saveDraft() {
 
     <div class="wiz-foot" style="display:flex;align-items:center;margin-top:14px">
       <button class="btn btn-o" :disabled="step === 1" @click="step--">← 上一步</button>
-      <div style="margin:0 auto;font-size:11.5px;color:#8a96ad">当前第 {{ step }} 步 / 共 5 步 · {{ STEPS[step - 1] }}</div>
+      <div style="margin:0 auto;font-size:11.5px;color:#8a96ad">
+        <button class="btn btn-o btn-s" :disabled="submitting" @click="saveDraft" style="margin-right:12px">保存</button>
+        当前第 {{ step }} 步 / 共 5 步 · {{ STEPS[step - 1] }}
+      </div>
       <button v-if="step < 5" class="btn btn-p" @click="next">下一步：{{ STEPS[step] }} →</button>
+      <button v-else class="btn btn-o" :disabled="submitting" @click="saveDraft">保存</button>
     </div>
   </div>
 </template>

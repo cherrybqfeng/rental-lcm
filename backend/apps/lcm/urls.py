@@ -63,6 +63,7 @@ urlpatterns = [
     path("reconciliations", vi.ReconciliationsView.as_view()),
     path("reconciliations/<int:rid>/items/<int:idx>/confirm", vi.ReconciliationItemView.as_view()),
     path("reconciliations/<int:rid>/sign", vi.ReconciliationSignView.as_view()),
+    path("pay-terms", v.PayTermsDictView.as_view()),
     path("mp/home", v.MpHomeView.as_view()),
     path("mp/contracts", v.MpContractsView.as_view()),
     path("mp/contracts/<str:cid>", v.MpContractDetailView.as_view()),

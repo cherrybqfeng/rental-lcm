@@ -54,10 +54,20 @@ def period_amount(area, rates, pf: date, pt: date) -> Decimal:
 
 
 def generate_plan(area, price, rent_start: date, end_date: date, pay_terms: str,
-                  escalation=0, cap=None, base="上一年度租金") -> list[dict]:
-    _, cycle = parse_pay_terms(pay_terms)
-    rates = daily_rates(price, rent_start, end_date, escalation, cap, base)
-    return periods_between(area, rates, rent_start, end_date, cycle)
+                  escalation=0, cap=None, base="上一年度租金", start_date: date | None = None, cycle_months: int | None = None) -> list[dict]:
+    """生成收款计划。
+    默认从 rent_start 起，按 pay_terms 中的周期切分；
+    若显式传入 start_date / cycle_months，则覆盖默认值（用于手动调整）。
+    """
+    _, default_cycle = parse_pay_terms(pay_terms)
+    cycle = cycle_months if cycle_months is not None else default_cycle
+    start = start_date if start_date is not None else rent_start
+    if start < rent_start:
+        start = rent_start
+    if start > end_date:
+        return []
+    rates = daily_rates(price, start, end_date, escalation, cap, base)
+    return periods_between(area, rates, start, end_date, cycle)
 
 
 def periods_between(area, rates, start: date, end_date: date, cycle: int, seq0: int = 1) -> list[dict]:

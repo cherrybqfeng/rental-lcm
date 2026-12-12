@@ -1,11 +1,16 @@
 import re
 import secrets
 from datetime import date, timedelta
+from urllib.parse import urlencode
 
 from django.conf import settings
+from django.core import signing
+from django.core.signing import BadSignature
 from django.db import transaction
 from django.db.models import Q
+from django.http import HttpResponse, HttpResponseRedirect
 from django.utils import timezone
+from django.utils.html import escape
 from rest_framework.decorators import api_view, authentication_classes, permission_classes, throttle_classes
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -15,8 +20,9 @@ from apps.core.audit import audit
 from apps.core.errors import ApiError, Conflict, Invalid
 from apps.core.models import AuditLog
 
-from .auth import issue_token
-from .models import Role, RolePermission, User
+from . import wecom
+from .auth import _hash, issue_token
+from .models import Role, RolePermission, SessionToken, User
 from .rbac import MATRIX, ROLES, SENSITIVE, SYSTEM_ROLE
 
 PW_RE = re.compile(r"^(?=.*[A-Za-z])(?=.*\d).{8,}$")
@@ -335,3 +341,104 @@ class AuditLogsView(APIView):
             "actor": a.actor, "actor_role": a.actor_role, "acted_at": timezone.localtime(a.acted_at).strftime("%Y-%m-%d %H:%M:%S"),
             "before_after": a.before_after, "note": a.note, "source": a.source, "result": a.result,
             "source_ip": a.source_ip} for a in rows], "total": total, "page": page, "page_size": size})
+
+
+# ───────────────────────── 企业微信单点登录 ─────────────────────────
+def _wecom_error_page(message):
+    html = ("<!doctype html><meta charset='utf-8'><title>企业微信登录失败</title>"
+            "<div style='max-width:520px;margin:80px auto;font:14px/1.8 sans-serif'>"
+            "<h3 style='font-size:16px'>企业微信登录失败</h3><p>%s</p>"
+            "<a href='/#/login'>返回登录页</a></div>")
+    return HttpResponse(html % escape(message), status=400, content_type="text/html; charset=utf-8")
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([])
+def wecom_status(request):
+    """公开状态：前端据此决定是否展示企微登录入口；不暴露任何凭据。"""
+    return Response({"enabled": wecom.enabled()})
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([])
+def wecom_authorize(request):
+    """工作台/PC 入口：302 到企微授权页；state 签名并写 httpOnly Cookie。"""
+    try:
+        wecom.require_enabled()
+        state = wecom.make_state(wecom.safe_next(request.query_params.get("next", "")))
+        resp = HttpResponseRedirect(wecom.authorize_url(state))
+    except ApiError as exc:
+        return _wecom_error_page(str(exc.detail))
+    resp.set_cookie(wecom.STATE_COOKIE, state, max_age=wecom.STATE_TTL,
+                    httponly=True, samesite="Lax", secure=request.is_secure(),
+                    path="/api/v1/auth/wecom/")
+    return resp
+
+
+@api_view(["GET"])
+@authentication_classes([])
+@permission_classes([])
+def wecom_callback(request):
+    """企微回调：校验 state → code 换 userid → 绑定 → 签发令牌 → 一次性桥接 Cookie。"""
+    try:
+        wecom.require_enabled()
+        state = request.query_params.get("state", "")
+        cookie_state = request.COOKIES.get(wecom.STATE_COOKIE, "")
+        if not state or state != cookie_state or not wecom.verify_state(state):
+            raise ApiError("WECOM_STATE_INVALID", "授权状态校验失败，请重新从系统内发起登录", 400)
+        code = (request.query_params.get("code") or "").strip()
+        if not code:
+            raise ApiError("WECOM_CODE_MISSING", "缺少授权 code", 400)
+        userid = wecom.userid_from_code(code)
+        user = wecom.resolve_user(userid)
+        if not user.is_active or user.status in ("停用", "锁定"):
+            raise ApiError("WECOM_USER_DISABLED", "账号已停用或锁定", 403)
+        if user.must_change_password:
+            raise ApiError("PASSWORD_CHANGE_REQUIRED", "请先用账号口令完成首次改密", 403)
+        token, _exp = issue_token(user, settings.WECOM_TOKEN_AUDIENCE, request.META.get("REMOTE_ADDR"))
+        request.user = user
+        audit(request, "登录", "user", user.id, actor=user.name, source="wecom")
+        bridge = signing.dumps({"t": token, "uid": user.id}, salt=wecom.BRIDGE_SALT)
+        target = "/#/wecom/callback"
+        if nxt := wecom.state_next(state):
+            target += "?" + urlencode({"next": nxt})
+        resp = HttpResponseRedirect(target)
+        resp.delete_cookie(wecom.STATE_COOKIE, path="/api/v1/auth/wecom/")
+        resp.set_cookie(wecom.BRIDGE_COOKIE, bridge, max_age=60, httponly=True,
+                        samesite="Lax", secure=request.is_secure(), path="/")
+        return resp
+    except ApiError as exc:
+        return _wecom_error_page(str(exc.detail))
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([])
+def wecom_session(request):
+    """前端回调页调用：用一次性桥接 Cookie 换取新的 Bearer 令牌。"""
+    raw = request.COOKIES.get(wecom.BRIDGE_COOKIE, "")
+    if not raw:
+        raise ApiError("WECOM_BRIDGE_MISSING", "授权已过期，请重新登录", 401)
+    try:
+        data = signing.loads(raw, salt=wecom.BRIDGE_SALT, max_age=60)
+    except BadSignature:
+        raise ApiError("WECOM_BRIDGE_INVALID", "授权已失效，请重新登录", 401)
+    token, uid = data.get("t", ""), data.get("uid")
+    st = SessionToken.objects.select_related("user").filter(
+        token_hash=_hash(token), revoked=False, expires_at__gt=timezone.now()).first()
+    if not st or st.user_id != uid:
+        raise ApiError("WECOM_BRIDGE_INVALID", "授权已失效，请重新登录", 401)
+    user = st.user
+    if not user.is_active or user.status in ("停用", "锁定") or user.must_change_password:
+        raise ApiError("WECOM_USER_DISABLED", "账号不可用，请联系管理员", 403)
+    # 一次性：吊销桥接令牌再签发新令牌，避免 Cookie 被重放
+    st.revoked = True
+    st.save(update_fields=["revoked"])
+    fresh, exp = issue_token(user, settings.WECOM_TOKEN_AUDIENCE, request.META.get("REMOTE_ADDR"))
+    resp = Response({"token": fresh,
+                     "expires_at": timezone.localtime(exp).strftime("%Y-%m-%d %H:%M:%S"),
+                     "user": user_dict(user)})
+    resp.delete_cookie(wecom.BRIDGE_COOKIE, path="/")
+    return resp

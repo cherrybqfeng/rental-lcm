@@ -1,0 +1,1053 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Rental-LCM 数据存储方案对比</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #4ade80;
+      --yellow: #facc15;
+      --red: #f87171;
+      --purple: #c084fc;
+      --orange: #fb923c;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.7;
+      padding: 40px 20px;
+    }
+    .container { max-width: 1400px; margin: 0 auto; }
+    h1 {
+      text-align: center;
+      font-size: 2rem;
+      margin-bottom: 10px;
+      background: linear-gradient(135deg, var(--accent), var(--purple));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .subtitle {
+      text-align: center;
+      color: var(--muted);
+      margin-bottom: 40px;
+    }
+    .phases {
+      display: grid;
+      gap: 24px;
+      margin-bottom: 40px;
+    }
+    .phase {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+    }
+    .phase-header {
+      padding: 20px 24px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .phase-num {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: bold;
+      font-size: 1.2rem;
+      flex-shrink: 0;
+    }
+    .phase-1 .phase-num { background: rgba(56,189,248,0.2); color: var(--accent); }
+    .phase-2 .phase-num { background: rgba(192,132,252,0.2); color: var(--purple); }
+    .phase-3 .phase-num { background: rgba(74,222,128,0.2); color: var(--green); }
+    .phase-title { font-size: 1.1rem; font-weight: 600; }
+    .phase-desc { font-size: 0.85rem; color: var(--muted); margin-top: 2px; }
+    .phase-body { padding: 24px; }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+    }
+    @media (max-width: 768px) { .grid { grid-template-columns: 1fr; } }
+    .col h3 {
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin-bottom: 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    .item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 0;
+      border-bottom: 1px solid rgba(51,65,85,0.5);
+    }
+    .item:last-child { border-bottom: none; }
+    .item-label { font-size: 0.9rem; }
+    .item-value {
+      font-size: 0.85rem;
+      padding: 3px 10px;
+      border-radius: 20px;
+      font-weight: 500;
+    }
+    .badge-green { background: rgba(74,222,128,0.15); color: var(--green); }
+    .badge-yellow { background: rgba(250,204,21,0.15); color: var(--yellow); }
+    .badge-red { background: rgba(248,113,113,0.15); color: var(--red); }
+    .badge-purple { background: rgba(192,132,252,0.15); color: var(--purple); }
+    .badge-blue { background: rgba(56,189,248,0.15); color: var(--accent); }
+    .badge-orange { background: rgba(251,146,60,0.15); color: var(--orange); }
+    .cost-section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+      margin-bottom: 24px;
+    }
+    .cost-section h2 {
+      font-size: 1.1rem;
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .cost-table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    .cost-table th, .cost-table td {
+      padding: 12px 16px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+    .cost-table th {
+      color: var(--muted);
+      font-weight: 500;
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .cost-table td { font-size: 0.9rem; }
+    .cost-table tr:last-child td { border-bottom: none; }
+    .cost-total {
+      font-size: 1.3rem;
+      font-weight: 700;
+    }
+    .cost-free { color: var(--green); }
+    .cost-low { color: var(--yellow); }
+    .cost-mid { color: var(--red); }
+    .recommendation {
+      background: linear-gradient(135deg, rgba(56,189,248,0.1), rgba(192,132,252,0.1));
+      border: 1px solid var(--accent);
+      border-radius: 16px;
+      padding: 24px;
+    }
+    .recommendation h2 {
+      font-size: 1.2rem;
+      margin-bottom: 12px;
+      color: var(--accent);
+    }
+    .recommendation p { color: var(--muted); margin-bottom: 8px; }
+    .recommendation ul {
+      margin-left: 20px;
+      color: var(--muted);
+    }
+    .recommendation li { margin-bottom: 6px; }
+    .risk {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      margin-left: 8px;
+    }
+    .risk-high { background: rgba(248,113,113,0.2); color: var(--red); }
+    .risk-mid { background: rgba(250,204,21,0.2); color: var(--yellow); }
+    .risk-low { background: rgba(74,222,128,0.2); color: var(--green); }
+    .tech-stack {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .tech-tag {
+      padding: 4px 12px;
+      border-radius: 20px;
+      font-size: 0.8rem;
+      background: rgba(56,189,248,0.1);
+      color: var(--accent);
+      border: 1px solid rgba(56,189,248,0.2);
+    }
+    .tab-container {
+      margin-bottom: 24px;
+    }
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+    .tab {
+      padding: 8px 16px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.9rem;
+      transition: all 0.2s;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+    }
+    .tab:hover {
+      background: rgba(56,189,248,0.1);
+      color: var(--text);
+    }
+    .tab.active {
+      background: rgba(56,189,248,0.15);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+    .tab-content {
+      display: none;
+    }
+    .tab-content.active {
+      display: block;
+    }
+    .cloud-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+    }
+    .cloud-table th {
+      background: rgba(56,189,248,0.1);
+      color: var(--accent);
+      font-weight: 600;
+      padding: 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+    }
+    .cloud-table td {
+      padding: 10px 12px;
+      border-bottom: 1px solid rgba(51,65,85,0.5);
+    }
+    .cloud-table tr:hover td {
+      background: rgba(56,189,248,0.05);
+    }
+    .price-personal { color: var(--green); font-weight: 500; }
+    .price-business { color: var(--yellow); font-weight: 500; }
+    .price-team { color: var(--purple); font-weight: 500; }
+    .price-enterprise { color: var(--orange); font-weight: 500; }
+    .note {
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+    .section-title {
+      font-size: 1rem;
+      font-weight: 600;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .section-title .icon {
+      font-size: 1.2rem;
+    }
+    .divider {
+      border: none;
+      border-top: 1px solid var(--border);
+      margin: 24px 0;
+    }
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.85rem;
+      margin-top: 40px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+    }
+    .highlight-box {
+      background: rgba(56,189,248,0.1);
+      border-left: 3px solid var(--accent);
+      padding: 12px 16px;
+      border-radius: 0 8px 8px 0;
+      margin: 16px 0;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    .compare-section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+      margin-bottom: 24px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Rental-LCM 数据存储方案对比</h1>
+    <p class="subtitle">代码维护在 GitHub ｜ 软件运行在本地 ｜ 数据存储方案三选一</p>
+
+    <!-- Phase 1 -->
+    <div class="phase phase-1">
+      <div class="phase-header">
+        <div class="phase-num">1</div>
+        <div>
+          <div class="phase-title">本地存储</div>
+          <div class="phase-desc">代码在 GitHub，软件运行本地，结构化数据存在本地，非结构化数据不保存</div>
+        </div>
+      </div>
+      <div class="phase-body">
+        <div class="grid">
+          <div class="col">
+            <h3>技术方案</h3>
+            <div class="item">
+              <span class="item-label">代码托管</span>
+              <span class="item-value badge-purple">GitHub 私有仓库</span>
+            </div>
+            <div class="item">
+              <span class="item-label">运行方式</span>
+              <span class="item-value badge-blue">本地 exe / Docker</span>
+            </div>
+            <div class="item">
+              <span class="item-label">结构化数据</span>
+              <span class="item-value badge-green">SQLite（本地文件）</span>
+            </div>
+            <div class="item">
+              <span class="item-label">非结构化数据</span>
+              <span class="item-value badge-red">不保存（mongomock 内存）</span>
+            </div>
+            <div class="item">
+              <span class="item-label">数据备份</span>
+              <span class="item-value badge-yellow">手动复制 .sqlite3</span>
+            </div>
+            <div class="item">
+              <span class="item-label">多设备同步</span>
+              <span class="item-value badge-red">不支持</span>
+            </div>
+          </div>
+          <div class="col">
+            <h3>实现要点</h3>
+            <div class="item">
+              <span class="item-label">打包方式</span>
+              <span class="item-value badge-blue">PyInstaller 单文件 exe</span>
+            </div>
+            <div class="item">
+              <span class="item-label">数据路径</span>
+              <span class="item-value badge-purple">exe 同级目录 / %APPDATA%</span>
+            </div>
+            <div class="item">
+              <span class="item-label">部署复杂度</span>
+              <span class="item-value badge-green">低</span>
+            </div>
+            <div class="item">
+              <span class="item-label">运维成本</span>
+              <span class="item-value badge-green">低</span>
+            </div>
+            <div class="item">
+              <span class="item-label">适用场景</span>
+              <span class="item-value badge-yellow">单用户 / 单设备</span>
+            </div>
+            <div class="item">
+              <span class="item-label">技术风险</span>
+              <span class="item-value badge-green">低</span>
+            </div>
+          </div>
+        </div>
+        <div class="tech-stack" style="margin-top: 16px;">
+          <span class="tech-tag">GitHub</span>
+          <span class="tech-tag">PyInstaller</span>
+          <span class="tech-tag">SQLite</span>
+          <span class="tech-tag">Waitress</span>
+          <span class="tech-tag">Whitenoise</span>
+          <span class="tech-tag">mongomock</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Phase 2 -->
+    <div class="phase phase-2">
+      <div class="phase-header">
+        <div class="phase-num">2</div>
+        <div>
+          <div class="phase-title">网盘同步（结构化数据）</div>
+          <div class="phase-desc">代码在 GitHub，软件运行本地，结构化数据存在网盘，非结构化数据不保存</div>
+        </div>
+      </div>
+      <div class="phase-body">
+        <div class="grid">
+          <div class="col">
+            <h3>技术方案</h3>
+            <div class="item">
+              <span class="item-label">代码托管</span>
+              <span class="item-value badge-purple">GitHub 私有仓库</span>
+            </div>
+            <div class="item">
+              <span class="item-label">运行方式</span>
+              <span class="item-value badge-blue">本地 exe / Docker</span>
+            </div>
+            <div class="item">
+              <span class="item-label">结构化数据</span>
+              <span class="item-value badge-yellow">SQLite（网盘同步目录）</span>
+            </div>
+            <div class="item">
+              <span class="item-label">非结构化数据</span>
+              <span class="item-value badge-red">不保存</span>
+            </div>
+            <div class="item">
+              <span class="item-label">多设备同步</span>
+              <span class="item-value badge-green">支持</span>
+            </div>
+          </div>
+          <div class="col">
+            <h3>实现要点</h3>
+            <div class="item">
+              <span class="item-label">数据路径</span>
+              <span class="item-value badge-purple">网盘同步目录下的 .sqlite3</span>
+            </div>
+            <div class="item">
+              <span class="item-label">同步机制</span>
+              <span class="item-value badge-blue">网盘客户端自动同步</span>
+            </div>
+            <div class="item">
+              <span class="item-label">冲突处理</span>
+              <span class="item-value badge-yellow">需确保单实例运行</span>
+            </div>
+            <div class="item">
+              <span class="item-label">部署复杂度</span>
+              <span class="item-value badge-yellow">中</span>
+            </div>
+            <div class="item">
+              <span class="item-label">运维成本</span>
+              <span class="item-value badge-yellow">中</span>
+            </div>
+            <div class="item">
+              <span class="item-label">适用场景</span>
+              <span class="item-value badge-green">多设备 / 小团队</span>
+            </div>
+          </div>
+        </div>
+        <div class="tech-stack" style="margin-top: 16px;">
+          <span class="tech-tag">GitHub</span>
+          <span class="tech-tag">PyInstaller</span>
+          <span class="tech-tag">SQLite</span>
+          <span class="tech-tag">网盘同步文件夹</span>
+        </div>
+        <div style="margin-top: 16px; padding: 12px; background: rgba(250,204,21,0.1); border-radius: 8px; font-size: 0.85rem; color: var(--yellow);">
+          <strong>注意事项：</strong>SQLite 在同步目录中，需确保同一时间只有一个设备在运行，避免同步冲突导致数据库损坏。
+        </div>
+      </div>
+    </div>
+
+    <!-- Phase 3 -->
+    <div class="phase phase-3">
+      <div class="phase-header">
+        <div class="phase-num">3</div>
+        <div>
+          <div class="phase-title">网盘同步（全量数据）</div>
+          <div class="phase-desc">代码在 GitHub，软件运行本地，所有数据都存在网盘（可读写）</div>
+        </div>
+      </div>
+      <div class="phase-body">
+        <div class="grid">
+          <div class="col">
+            <h3>技术方案</h3>
+            <div class="item">
+              <span class="item-label">代码托管</span>
+              <span class="item-value badge-purple">GitHub 私有仓库</span>
+            </div>
+            <div class="item">
+              <span class="item-label">运行方式</span>
+              <span class="item-value badge-blue">本地 exe / Docker</span>
+            </div>
+            <div class="item">
+              <span class="item-label">结构化数据</span>
+              <span class="item-value badge-yellow">SQLite（网盘同步目录）</span>
+            </div>
+            <div class="item">
+              <span class="item-label">非结构化数据</span>
+              <span class="item-value badge-yellow">文档文件（网盘同步目录）</span>
+            </div>
+            <div class="item">
+              <span class="item-label">多设备同步</span>
+              <span class="item-value badge-green">支持</span>
+            </div>
+          </div>
+          <div class="col">
+            <h3>实现要点</h3>
+            <div class="item">
+              <span class="item-label">数据路径</span>
+              <span class="item-value badge-purple">网盘同步目录全放</span>
+            </div>
+            <div class="item">
+              <span class="item-label">文档存储</span>
+              <span class="item-value badge-blue">改为本地文件系统（替代 mongomock）</span>
+            </div>
+            <div class="item">
+              <span class="item-label">同步机制</span>
+              <span class="item-value badge-blue">网盘客户端自动同步</span>
+            </div>
+            <div class="item">
+              <span class="item-label">冲突处理</span>
+              <span class="item-value badge-yellow">需确保单实例运行</span>
+            </div>
+            <div class="item">
+              <span class="item-label">部署复杂度</span>
+              <span class="item-value badge-red">高</span>
+            </div>
+            <div class="item">
+              <span class="item-label">适用场景</span>
+              <span class="item-value badge-green">多设备 / 团队协作</span>
+            </div>
+          </div>
+        </div>
+        <div class="tech-stack" style="margin-top: 16px;">
+          <span class="tech-tag">GitHub</span>
+          <span class="tech-tag">PyInstaller</span>
+          <span class="tech-tag">SQLite</span>
+          <span class="tech-tag">本地文件存储</span>
+          <span class="tech-tag">坚果云/OneDrive</span>
+        </div>
+        <div style="margin-top: 16px; padding: 12px; background: rgba(248,113,113,0.1); border-radius: 8px; font-size: 0.85rem; color: var(--red);">
+          <strong>额外开发：</strong>需要将 MongoDB 文档存储改为本地文件系统存储（backend/apps/core/docstore.py），增加文件锁定机制防止同步冲突。
+        </div>
+      </div>
+    </div>
+
+    <!-- 费用对比 -->
+    <div class="cost-section">
+      <h2>💰 费用对比（年度）</h2>
+      <table class="cost-table">
+        <thead>
+          <tr>
+            <th>项目</th>
+            <th>Phase 1: 本地存储</th>
+            <th>Phase 2: 结构化网盘</th>
+            <th>Phase 3: 全量网盘</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>GitHub 私有仓库</td>
+            <td class="cost-free">免费</td>
+            <td class="cost-free">免费</td>
+            <td class="cost-free">免费</td>
+          </tr>
+          <tr>
+            <td>网盘存储（200GB）</td>
+            <td class="cost-free">¥0</td>
+            <td class="cost-low">¥199/年（坚果云专业版）</td>
+            <td class="cost-low">¥199/年</td>
+          </tr>
+          <tr>
+            <td>网盘存储（500GB）</td>
+            <td class="cost-free">¥0</td>
+            <td class="cost-low">¥360/年（坚果云高级专业版）</td>
+            <td class="cost-low">¥360/年</td>
+          </tr>
+          <tr>
+            <td>网盘存储（1TB）</td>
+            <td class="cost-free">¥0</td>
+            <td class="cost-mid">¥500/年（OneDrive 365个人版）</td>
+            <td class="cost-mid">¥500/年</td>
+          </tr>
+          <tr>
+            <td>网盘存储（2TB）</td>
+            <td class="cost-free">¥0</td>
+            <td class="cost-mid">¥855/年（Google Drive 2TB）</td>
+            <td class="cost-mid">¥855/年</td>
+          </tr>
+          <tr>
+            <td>开发改造成本</td>
+            <td class="cost-free">¥0（已完成）</td>
+            <td class="cost-low">¥0（配置即可）</td>
+            <td class="cost-mid">¥3,000-5,000（一次）</td>
+          </tr>
+          <tr>
+            <td>年度总费用（200GB）</td>
+            <td class="cost-total cost-free">¥0</td>
+            <td class="cost-total cost-low">¥199</td>
+            <td class="cost-total cost-low">¥199 + 开发费</td>
+          </tr>
+          <tr>
+            <td>年度总费用（1TB）</td>
+            <td class="cost-total cost-free">¥0</td>
+            <td class="cost-total cost-mid">¥500</td>
+            <td class="cost-total cost-mid">¥500 + 开发费</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 网盘详细对比 -->
+    <div class="compare-section">
+      <h2 style="font-size: 1.1rem; margin-bottom: 20px; display: flex; align-items: center; gap: 8px;">
+        <span>📦</span> 主流网盘详细对比（个人版 vs 商业版）
+      </h2>
+
+      <div class="tab-container">
+        <div class="tabs">
+          <button class="tab active" onclick="showTab('tab-domestic')">🇨🇳 国内网盘</button>
+          <button class="tab" onclick="showTab('tab-global')">🌍 国际网盘</button>
+          <button class="tab" onclick="showTab('tab-compare')">📊 综合对比</button>
+        </div>
+
+        <!-- 国内网盘 -->
+        <div id="tab-domestic" class="tab-content active">
+          <table class="cloud-table">
+            <thead>
+              <tr>
+                <th>网盘</th>
+                <th>免费额度</th>
+                <th>个人版价格</th>
+                <th>团队/商业版</th>
+                <th>同步客户端</th>
+                <th>WebDAV</th>
+                <th>推荐指数</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>坚果云</strong></td>
+                <td>1GB/月上传<br>3GB/月下载</td>
+                <td class="price-personal">
+                  ¥199/年（30GB）<br>
+                  <span class="note">高级专业版 ¥399/年（60GB）</span>
+                </td>
+                <td class="price-team">
+                  ¥360/人/年（5人起）<br>
+                  <span class="note">250GB+ 空间，管理员权限</span>
+                </td>
+                <td>✅ 优秀</td>
+                <td>✅ 支持</td>
+                <td><span class="risk risk-low">⭐⭐⭐⭐⭐</span></td>
+              </tr>
+              <tr>
+                <td><strong>阿里云盘</strong></td>
+                <td>100GB+<br>不限速</td>
+                <td class="price-personal">
+                  ¥99/年（会员）<br>
+                  ¥168/年（超级会员 8TB）<br>
+                  <span class="note">连续包月 ¥16/月</span>
+                </td>
+                <td class="price-enterprise">
+                  5人/500GB ¥169.9/年<br>
+                  20人/2TB ¥749/年<br>
+                  <span class="note">企业版含审计、权限、加密</span>
+                </td>
+                <td>✅ 优秀</td>
+                <td>⚠️ 有限</td>
+                <td><span class="risk risk-mid">⭐⭐⭐</span></td>
+              </tr>
+              <tr>
+                <td><strong>百度网盘</strong></td>
+                <td>2TB（限速）<br>100-150KB/s</td>
+                <td class="price-personal">
+                  ¥298/年（SVIP 5TB）<br>
+                  <span class="note">连续包月约 ¥25/月</span>
+                </td>
+                <td class="price-team">
+                  企业版：<br>
+                  按需报价<br>
+                  <span class="note">主要面向企业协作</span>
+                </td>
+                <td>✅ 良好</td>
+                <td>❌ 不支持</td>
+                <td><span class="risk risk-mid">⭐⭐</span></td>
+              </tr>
+              <tr>
+                <td><strong>腾讯微云</strong></td>
+                <td>10GB</td>
+                <td class="price-personal">
+                  ¥30/月（4TB）<br>
+                  <span class="note">约 ¥298/年</span>
+                </td>
+                <td class="price-team">
+                  团队版：<br>
+                  按需报价<br>
+                  <span class="note">与腾讯生态联动</span>
+                </td>
+                <td>✅ 良好</td>
+                <td>❌ 不支持</td>
+                <td><span class="risk risk-mid">⭐⭐⭐</span></td>
+              </tr>
+              <tr>
+                <td><strong>夸克网盘</strong></td>
+                <td>10GB<br>不限速 2-4MB/s</td>
+                <td class="price-personal">
+                  ¥168/年（6TB）<br>
+                  <span class="note">连续包月约 ¥25/月</span>
+                </td>
+                <td class="price-team">
+                  暂无独立团队版<br>
+                  <span class="note">适合个人/家庭使用</span>
+                </td>
+                <td>✅ 优秀</td>
+                <td>❌ 不支持</td>
+                <td><span class="risk risk-mid">⭐⭐⭐</span></td>
+              </tr>
+              <tr>
+                <td><strong>115 网盘</strong></td>
+                <td>100GB+<br>不限速</td>
+                <td class="price-personal">
+                  会员 ¥30/月（500GB）<br>
+                  高级会员 ¥50/月（1TB）<br>
+                  超级会员 ¥80/月（2TB）<br>
+                  <span class="note">年付有优惠</span>
+                </td>
+                <td class="price-team">
+                  暂无独立团队版<br>
+                  <span class="note">适合个人/家庭使用</span>
+                </td>
+                <td>✅ 优秀</td>
+                <td>❌ 不支持</td>
+                <td><span class="risk risk-mid">⭐⭐⭐</span></td>
+              </tr>
+              <tr>
+                <td><strong>360AI云盘</strong></td>
+                <td>10GB<br>不限速</td>
+                <td class="price-personal">
+                  ¥12/月（5TB）<br>
+                  <span class="note">约 ¥120/年</span>
+                </td>
+                <td class="price-team">
+                  团队版：<br>
+                  按需报价<br>
+                  <span class="note">含 AI 功能</span>
+                </td>
+                <td>✅ 良好</td>
+                <td>❌ 不支持</td>
+                <td><span class="risk risk-mid">⭐⭐⭐</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- 国际网盘 -->
+        <div id="tab-global" class="tab-content">
+          <table class="cloud-table">
+            <thead>
+              <tr>
+                <th>网盘</th>
+                <th>免费额度</th>
+                <th>个人版价格</th>
+                <th>商业版价格</th>
+                <th>同步客户端</th>
+                <th>WebDAV</th>
+                <th>推荐指数</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>OneDrive</strong><br><span class="note">Microsoft</span></td>
+                <td>5GB</td>
+                <td class="price-personal">
+                  100GB：¥14/月<br>
+                  365 个人版 ¥500/年（1TB+Office）<br>
+                  365 家庭版 ¥720/年（6人×1TB+Office）
+                </td>
+                <td class="price-business">
+                  Business Basic：¥43/用户/月<br>
+                  Business Standard：¥86/用户/月（2TB）<br>
+                  <span class="note">含 Office、Teams</span>
+                </td>
+                <td>✅ 系统集成</td>
+                <td>✅ 支持</td>
+                <td><span class="risk risk-low">⭐⭐⭐⭐</span></td>
+              </tr>
+              <tr>
+                <td><strong>Google Drive</strong></td>
+                <td>15GB<br>（含 Gmail/Photos）</td>
+                <td class="price-personal">
+                  100GB：¥14/月<br>
+                  200GB：¥21/月<br>
+                  2TB：¥71/月（¥855/年）
+                </td>
+                <td class="price-business">
+                  Business Starter：¥43/用户/月（30GB）<br>
+                  Business Standard：¥86/用户/月（2TB）<br>
+                  Business Plus：¥129/用户/月（5TB）
+                </td>
+                <td>✅ 优秀</td>
+                <td>✅ 支持</td>
+                <td><span class="risk risk-low">⭐⭐⭐⭐</span></td>
+              </tr>
+              <tr>
+                <td><strong>Dropbox</strong></td>
+                <td>2GB</td>
+                <td class="price-personal">
+                  Plus：¥71/月（¥855/年，2TB）<br>
+                  Family：¥121/月（6人共享2TB）<br>
+                  Professional：¥118/月（3TB）
+                </td>
+                <td class="price-business">
+                  Business Standard：¥107/用户/月（5TB）<br>
+                  Business Plus：¥185/用户/月<br>
+                  Enterprise：定制报价
+                </td>
+                <td>✅ 优秀</td>
+                <td>✅ 支持</td>
+                <td><span class="risk risk-low">⭐⭐⭐⭐</span></td>
+              </tr>
+              <tr>
+                <td><strong>iCloud</strong><br><span class="note">Apple</span></td>
+                <td>5GB</td>
+                <td class="price-personal">
+                  50GB：¥6/月（¥72/年）<br>
+                  200GB：¥25/月（¥300/年）<br>
+                  2TB：¥68/月（¥816/年）<br>
+                  家庭版：¥68/月（6人共享）
+                </td>
+                <td class="price-business">
+                  暂无独立商业版<br>
+                  <span class="note">Apple Business Manager</span>
+                </td>
+                <td>✅ 系统集成</td>
+                <td>✅ 支持</td>
+                <td><span class="risk risk-low">⭐⭐⭐⭐</span></td>
+              </tr>
+              <tr>
+                <td><strong>pCloud</strong></td>
+                <td>10GB</td>
+                <td class="price-personal">
+                  Premium 2TB：€49/年（约¥380）<br>
+                  Premium Plus 10TB：€99/年（约¥770）<br>
+                  <span class="note">终身买断：2TB约¥1,550</span>
+                </td>
+                <td class="price-business">
+                  企业版：<br>
+                  按需报价<br>
+                  <span class="note">含客户端加密</span>
+                </td>
+                <td>✅ 优秀</td>
+                <td>✅ 支持</td>
+                <td><span class="risk risk-low">⭐⭐⭐⭐</span></td>
+              </tr>
+              <tr>
+                <td><strong>MEGA</strong></td>
+                <td>20GB</td>
+                <td class="price-personal">
+                  Pro 2TB：€9.99/月（¥78/月）<br>
+                  Pro 4TB：€19.99/月<br>
+                  Pro 8TB：€29.99/月
+                </td>
+                <td class="price-business">
+                  企业版：<br>
+                  按需报价<br>
+                  <span class="note">端到端加密</span>
+                </td>
+                <td>✅ 优秀</td>
+                <td>✅ 支持</td>
+                <td><span class="risk risk-low">⭐⭐⭐</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- 综合对比 -->
+        <div id="tab-compare" class="tab-content">
+          <table class="cloud-table">
+            <thead>
+              <tr>
+                <th>对比项</th>
+                <th>坚果云</th>
+                <th>OneDrive</th>
+                <th>阿里云盘</th>
+                <th>Dropbox</th>
+                <th>Google Drive</th>
+                <th>iCloud</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>国内访问速度</strong></td>
+                <td>✅ 优秀</td>
+                <td>⚠️ 一般</td>
+                <td>✅ 优秀</td>
+                <td>❌ 慢</td>
+                <td>❌ 慢</td>
+                <td>⚠️ 一般</td>
+              </tr>
+              <tr>
+                <td><strong>同步稳定性</strong></td>
+                <td>✅ 优秀</td>
+                <td>✅ 优秀</td>
+                <td>✅ 良好</td>
+                <td>✅ 优秀</td>
+                <td>✅ 优秀</td>
+                <td>✅ 良好</td>
+              </tr>
+              <tr>
+                <td><strong>文件锁定</strong></td>
+                <td>✅ 支持</td>
+                <td>✅ 支持</td>
+                <td>❌ 不支持</td>
+                <td>✅ 支持</td>
+                <td>✅ 支持</td>
+                <td>✅ 支持</td>
+              </tr>
+              <tr>
+                <td><strong>版本历史</strong></td>
+                <td>1-6个月</td>
+                <td>30天</td>
+                <td>有限</td>
+                <td>30天</td>
+                <td>30天</td>
+                <td>30天</td>
+              </tr>
+              <tr>
+                <td><strong>端到端加密</strong></td>
+                <td>❌ 不支持</td>
+                <td>❌ 不支持</td>
+                <td>❌ 不支持</td>
+                <td>❌ 不支持</td>
+                <td>❌ 不支持</td>
+                <td>❌ 不支持</td>
+              </tr>
+              <tr>
+                <td><strong>离线访问</strong></td>
+                <td>✅ 支持</td>
+                <td>✅ 支持</td>
+                <td>✅ 支持</td>
+                <td>✅ 支持</td>
+                <td>✅ 支持</td>
+                <td>✅ 支持</td>
+              </tr>
+              <tr>
+                <td><strong>跨平台</strong></td>
+                <td>✅ 全平台</td>
+                <td>✅ 全平台</td>
+                <td>✅ 主要平台</td>
+                <td>✅ 全平台</td>
+                <td>✅ 全平台</td>
+                <td>⚠️ 苹果生态</td>
+              </tr>
+              <tr>
+                <td><strong>适合场景</strong></td>
+                <td>国内团队/个人</td>
+                <td>Office 用户</td>
+                <td>国内个人</td>
+                <td>跨境协作</td>
+                <td>Google 生态</td>
+                <td>苹果用户</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <hr class="divider">
+
+    <!-- 推荐方案 -->
+    <div class="recommendation">
+      <h2>🎯 推荐方案</h2>
+      <p><strong>建议从 Phase 1 开始，按需升级到 Phase 2：</strong></p>
+      <ul>
+        <li><strong>Phase 1（本地存储）</strong>：零成本启动，满足单设备使用需求。数据定期手动备份 SQLite 文件。</li>
+        <li><strong>Phase 2（结构化网盘）</strong>：当需要多设备同步时，推荐<strong>坚果云</strong>（国内访问快、WebDAV 支持好、文件锁定机制完善）。无需代码修改，只需配置数据路径到同步目录。</li>
+        <li><strong>Phase 3（全量网盘）</strong>：仅在需要文档云端备份且有开发资源时考虑。需要额外开发文档存储模块。</li>
+      </ul>
+      <p style="margin-top: 12px; color: var(--accent);">
+        <strong>最简路径：</strong>Phase 1 现在可用 → 需要多设备时升级 Phase 2（1 天配置工作量）
+      </p>
+    </div>
+
+    <!-- 网盘选择建议 -->
+    <div class="compare-section">
+      <h2 style="font-size: 1.1rem; margin-bottom: 16px; display: flex; align-items: center; gap: 8px;">
+        <span>💡</span> 网盘选择建议
+      </h2>
+      <div class="highlight-box">
+        <strong>单用户 / 个人使用：</strong>推荐坚果云个人专业版（¥199/年）或 OneDrive 365 个人版（¥500/年含 Office）。坚果云胜在同步稳定、WebDAV 支持好；OneDrive 胜在与 Office 深度集成。
+      </div>
+      <div class="highlight-box">
+        <strong>小团队（2-5人）：</strong>推荐坚果云团队版（¥360/人/年）或阿里云盘企业版（5人/500GB ¥169.9/年）。坚果云功能更完善；阿里云盘性价比更高。
+      </div>
+      <div class="highlight-box">
+        <strong>大容量需求（>1TB）：</strong>推荐阿里云盘超级会员（¥168/年 8TB）或 115 网盘（¥80/月 2TB）。阿里云盘不限速；115 网盘资源生态丰富。
+      </div>
+      <div class="highlight-box">
+        <strong>跨境协作：</strong>推荐 Dropbox 或 Google Drive。Dropbox 同步技术成熟；Google Drive 与 Google Workspace 集成好。
+      </div>
+    </div>
+
+    <!-- 风险提示 -->
+    <div class="cost-section">
+      <h2>⚠️ 风险提示</h2>
+      <table class="cost-table">
+        <thead>
+          <tr>
+            <th>风险项</th>
+            <th>Phase 1</th>
+            <th>Phase 2</th>
+            <th>Phase 3</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>数据丢失风险</td>
+            <td class="risk risk-mid">中（无自动备份）</td>
+            <td class="risk risk-low">低（网盘有版本历史）</td>
+            <td class="risk risk-low">低（网盘有版本历史）</td>
+          </tr>
+          <tr>
+            <td>同步冲突</td>
+            <td class="risk risk-low">无</td>
+            <td class="risk risk-mid">中（需单实例运行）</td>
+            <td class="risk risk-high">高（SQLite + 文件）</td>
+          </tr>
+          <tr>
+            <td>网盘服务商锁定</td>
+            <td class="risk risk-low">无</td>
+            <td class="risk risk-mid">中</td>
+            <td class="risk risk-mid">中</td>
+          </tr>
+          <tr>
+            <td>开发维护成本</td>
+            <td class="risk risk-low">低</td>
+            <td class="risk risk-low">低</td>
+            <td class="risk risk-high">高</td>
+          </tr>
+          <tr>
+            <td>国内访问速度</td>
+            <td class="risk risk-low">本地访问</td>
+            <td class="risk risk-low">取决于网盘</td>
+            <td class="risk risk-low">取决于网盘</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <footer>
+      <p>Rental-LCM 数据存储方案分析 ｜ 生成时间：2025-12-05 ｜ 价格仅供参考，以各网盘官网实时价格为准</p>
+    </footer>
+  </div>
+
+  <script>
+    function showTab(tabId) {
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+      event.target.classList.add('active');
+      document.getElementById(tabId).classList.add('active');
+    }
+  </script>
+</body>
+</html>

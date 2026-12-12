@@ -39,6 +39,15 @@ export const CONCESSION_OPTIONS: { label: string; c: Concession }[] = [
   { label: '押金减半', c: { kind: '押金减半' } },
 ]
 
+export const PAY_TERMS_DEFAULTS = [
+  { code: '押一付一', deposit_months: 1, cycle_months: 1 },
+  { code: '押一付三', deposit_months: 1, cycle_months: 3 },
+  { code: '押二付三', deposit_months: 2, cycle_months: 3 },
+  { code: '押三付一', deposit_months: 3, cycle_months: 1 },
+  { code: '押三付三', deposit_months: 3, cycle_months: 3 },
+  { code: '押三付六', deposit_months: 3, cycle_months: 6 },
+]
+
 export const totalArea = (s: WizardState) => s.units.reduce((a, u) => a + u.rent_area, 0)
 /** 挂牌单价（元/㎡/天）：由季度租金折算，与服务端 monthly_rent → price_day 同口径 */
 export function listPrice(s: WizardState): number {
