@@ -2,6 +2,8 @@
 # 敏感接口（管理 / 导出 / 备份）必须带 Cloudflare Access 注入的身份头才放行：
 # 这是纵深防御——即使 Access 策略被误配置，源站仍会拒绝匿名访问。
 # REQUIRE_ACCESS 由容器环境变量在启动时代入（镜像默认 1 = 强制；仅「公开演示的 test 环境」可显式设为 0）。
+# 局域网直连部署（无 Cloudflare Tunnel）必须设为 0，否则 /api/v1/admin|exports|imports 会被下面
+# 的 Access 判定拦成 403 —— 该场景下改由 Django 侧 RBAC + 审计兜底。
 map $http_cf_access_authenticated_user_email $access_present {
     default 0;
     "~.+@.+" 1;
@@ -9,6 +11,12 @@ map $http_cf_access_authenticated_user_email $access_present {
 map "${REQUIRE_ACCESS}:$access_present" $access_ok {
     "1:0" 0;
     default 1;
+}
+
+# 客户端真实 IP：生产环境取 Cloudflare 注入的 CF-Connecting-IP，局域网直连时回退到对端地址
+map $http_cf_connecting_ip $client_ip {
+    default $http_cf_connecting_ip;
+    ""      $remote_addr;
 }
 
 # 登录口令喷洒的第二道限流（第一道在 Cloudflare WAF，第三道在 Django）

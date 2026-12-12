@@ -84,7 +84,8 @@ services:
       - "${LAN_PORT:-8080}:80"
     networks: [app]
     environment:
-      - REQUIRE_ACCESS=1
+      # 局域网直连没有 Cloudflare Access，必须置 0；否则 /api/v1/admin|exports|imports 被 nginx 拦成 403
+      - REQUIRE_ACCESS=0
 
   # 定时任务：每日提醒扫描
   scheduler:
