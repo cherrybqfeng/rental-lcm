@@ -97,6 +97,8 @@ services:
       DJANGO_SETTINGS_MODULE: config.settings.lan
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
       DJANGO_ALLOWED_HOSTS: ${LAN_HOST},127.0.0.1,localhost
+      # 登录类留痕保留天数（每日 08:00 扫描后顺带清理）；0 表示永久保留
+      AUDIT_LOGIN_RETENTION_DAYS: "90"
       MYSQL_HOST: mysql
       MYSQL_DB: ${MYSQL_DB}
       MYSQL_USER: ${MYSQL_USER}

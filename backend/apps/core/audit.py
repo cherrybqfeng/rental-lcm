@@ -18,7 +18,11 @@ def audit(request, action, ref_type, ref_id, before_after=None, note="", basis_r
     authed = bool(user and getattr(user, "is_authenticated", False))
     with transaction.atomic():
         year = timezone.now().year
-        n = AuditLog.objects.filter(log_id__startswith=f"AL-{year}-").count() + 1
+        # 取当年最大序号 +1，而非 count()+1：留痕会被按保留期清理，用 count 会在删除后撞号（log_id 唯一约束）
+        prefix = f"AL-{year}-"
+        last = (AuditLog.objects.filter(log_id__startswith=prefix)
+                .order_by("-log_id").values_list("log_id", flat=True).first())
+        n = int(last.rsplit("-", 1)[1]) + 1 if last else 1
         return AuditLog.objects.create(
             log_id=f"AL-{year}-{n:05d}", ref_type=ref_type, ref_id=str(ref_id), action=action,
             actor=actor or (user.name if authed else ""),

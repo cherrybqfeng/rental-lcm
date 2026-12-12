@@ -3,6 +3,7 @@ import logging
 import time
 from datetime import datetime, timedelta
 
+from django.core.management import call_command
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
@@ -36,5 +37,10 @@ class Command(BaseCommand):
                 log.exception("reminder scan failed")
                 if not o["loop"]:
                     raise
+            # 每日顺带按保留期清理登录类留痕（默认 dry-run 开关在命令内，这里显式 --apply）
+            try:
+                call_command("prune_audit", "--apply", stdout=self.stdout)
+            except Exception:
+                log.exception("prune_audit failed")
             if not o["loop"]:
                 return

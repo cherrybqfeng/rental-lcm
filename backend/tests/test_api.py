@@ -523,3 +523,50 @@ def test_roles_member_count_matches_accounts(client_for):
     multi.roles.add(role)
     roles2 = {x["name"]: x["member_count"] for x in admin.get("/api/v1/admin/roles").data["items"]}
     assert roles2["物业"] == roles["物业"] + 1
+
+
+def test_prune_audit_only_removes_login_logs(client_for):
+    """分级保留：只清登录类留痕，业务变更永久；默认 dry-run；清理动作本身留痕；编号不撞。"""
+    from datetime import timedelta
+    from io import StringIO
+
+    from django.core.management import call_command
+    from django.utils import timezone
+
+    from apps.core.audit import audit
+
+    client_for("系统管理员", "adm_prune")  # 产生一条当年「登录」留痕
+
+    olds = []
+    for i, act in enumerate(("登录", "登出", "登录失败", "修改", "审批")):
+        olds.append(AuditLog.objects.create(log_id=f"AL-2020-{i:05d}", ref_type="user",
+                                            ref_id="x", action=act, actor="t"))
+    past = timezone.now() - timedelta(days=120)
+    AuditLog.objects.filter(log_id__startswith="AL-2020-").update(acted_at=past)
+
+    out = StringIO()
+    call_command("prune_audit", "--days", "90", stdout=out)  # dry-run
+    assert "dry-run" in out.getvalue()
+    assert AuditLog.objects.filter(log_id__startswith="AL-2020-").count() == 5
+
+    call_command("prune_audit", "--days", "90", "--apply", stdout=StringIO())
+    left = sorted(AuditLog.objects.filter(log_id__startswith="AL-2020-").values_list("action", flat=True))
+    assert left == ["修改", "审批"]  # 业务变更一条不少
+
+    # 清理动作本身写入留痕
+    meta = AuditLog.objects.filter(ref_type="audit", ref_id="audit-login").first()
+    assert meta and meta.actor == "scheduler" and "90" in meta.note
+
+    # 保留期关闭时不删
+    call_command("prune_audit", "--days", "0", "--apply", stdout=StringIO())
+    assert AuditLog.objects.filter(log_id__startswith="AL-2020-").count() == 2
+
+    # 删除后新编号取 max+1，不与既有编号冲突
+    year = timezone.now().year
+    last_before = (AuditLog.objects.filter(log_id__startswith=f"AL-{year}-")
+                   .order_by("-log_id").values_list("log_id", flat=True).first())
+    audit(None, "修改", "contract", "C-9", actor="t")
+    last_after = (AuditLog.objects.filter(log_id__startswith=f"AL-{year}-")
+                  .order_by("-log_id").values_list("log_id", flat=True).first())
+    assert last_after != last_before
+    assert int(last_after.rsplit("-", 1)[1]) == int(last_before.rsplit("-", 1)[1]) + 1
