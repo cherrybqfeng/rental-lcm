@@ -497,3 +497,29 @@ def test_admin_update_user_profile(client_for):
 
     logs = admin.get("/api/v1/admin/audit-logs?page_size=20").data["items"]
     assert any(x["action"] == "修改" and x["ref_type"] == "user" and str(x["ref_id"]) == str(uid) for x in logs)
+
+
+def test_roles_member_count_matches_accounts(client_for):
+    """角色成员数须覆盖「仅设主角色、未加入 m2m」的账号，否则与账号总数对不上。"""
+    from apps.accounts.models import Role as R
+
+    admin = client_for("系统管理员", "adm_cnt")
+    role = R.objects.get(name="物业")
+    # 模拟初始化脚本建的账号：只给 main_role，不加 roles m2m
+    User.objects.create_user("legacy_owner", password="Passw0rd1", name="历史账号",
+                             main_role=role, status="启用", must_change_password=False)
+
+    roles = {x["name"]: x["member_count"] for x in admin.get("/api/v1/admin/roles").data["items"]}
+    assert roles["物业"] >= 1
+    assert roles["系统管理员"] >= 1
+
+    # 成员数合计 = 账号总数（每个账号至少有一个主角色，且不重复计数）
+    total_users = admin.get("/api/v1/admin/users").data["total"]
+    assert sum(roles.values()) == total_users
+
+    # 多角色账号只应计入一次（并集去重）
+    multi = User.objects.create_user("multi_r", password="Passw0rd1", name="多角色",
+                                     main_role=role, status="启用", must_change_password=False)
+    multi.roles.add(role)
+    roles2 = {x["name"]: x["member_count"] for x in admin.get("/api/v1/admin/roles").data["items"]}
+    assert roles2["物业"] == roles["物业"] + 1

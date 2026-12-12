@@ -4,6 +4,7 @@ from datetime import date, timedelta
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework.decorators import api_view, authentication_classes, permission_classes, throttle_classes
 from rest_framework.response import Response
@@ -266,9 +267,14 @@ class RolesView(APIView):
     perm_map = {"GET": "user.view"}
 
     def get(self, request):
-        return Response({"items": [{"role_id": r.id, "name": r.name, "is_system": r.is_system,
-                                    "description": r.description, "member_count": r.users.count()}
-                                   for r in Role.objects.all().order_by("id")]})
+        # 成员数须与权限解析口径一致：main_role 与 roles(m2m) 取并集、按人去重。
+        # 只数 m2m 会漏掉「仅设了主角色」的账号（如初始化脚本建的 admin），导致与账号总数不一致。
+        items = []
+        for r in Role.objects.all().order_by("id"):
+            member_count = User.objects.filter(Q(main_role=r) | Q(roles__id=r.id)).distinct().count()
+            items.append({"role_id": r.id, "name": r.name, "is_system": r.is_system,
+                          "description": r.description, "member_count": member_count})
+        return Response({"items": items})
 
 
 class RolePermsView(APIView):
