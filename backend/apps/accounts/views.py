@@ -1,6 +1,6 @@
 import re
 import secrets
-from datetime import timedelta
+from datetime import date, timedelta
 
 from django.conf import settings
 from django.db import transaction
@@ -171,6 +171,70 @@ def user_status(request, user_id):
     if u.status == "停用":
         u.tokens.update(revoked=True)  # 停用踢除全部会话
     audit(request, "修改", "user", u.id, before_after={"status": [before, u.status]}, note=request.data.get("reason", ""))
+    return Response(user_dict(u, True))
+
+
+@api_view(["PUT"])
+def user_update(request, user_id):
+    """编辑账号档案：仅「系统管理员」(user.manage=full)。
+    可改：姓名 / 工号 / 手机 / 邮箱 / 部门 / 岗位 / 主角色 / 数据范围 / 有效期至。
+    不可改：登录账号（身份）、状态（走停用/启用）、口令（走重置）。"""
+    if request.user.level("user.manage") != "full":
+        audit(request, "越权拒绝", "user", user_id, result="被拒")
+        raise ApiError("FORBIDDEN", "缺少权限 user.manage", 403)
+    u = User.objects.filter(pk=user_id).first()
+    if not u:
+        raise ApiError("NOT_FOUND", "账号不存在", 404)
+    d = request.data
+    before = {"name": u.name, "emp_no": u.emp_no, "phone": u.phone, "email": u.email,
+              "dept": u.dept, "post": u.post, "role": u.main_role_name,
+              "data_scope": u.data_scope, "valid_to": u.valid_to.isoformat() if u.valid_to else None}
+
+    name = (d.get("name") or "").strip()
+    if not name:
+        raise Invalid("姓名必填")
+
+    scope = d.get("data_scope") or u.data_scope
+    if scope not in ("全部", "本部门及下属", "本部门", "仅本人"):
+        raise Invalid("数据范围取值不合法")
+
+    valid_to = u.valid_to
+    if "valid_to" in d:
+        raw = (d.get("valid_to") or "").strip()
+        if raw:
+            try:
+                valid_to = date.fromisoformat(raw)
+            except ValueError:
+                raise Invalid("有效期须为 YYYY-MM-DD")
+        else:
+            valid_to = None
+
+    u.name = name
+    u.emp_no = (d.get("emp_no") or "").strip()
+    u.phone = (d.get("phone") or "").strip()
+    u.email = (d.get("email") or "").strip()
+    u.dept = (d.get("dept") or "").strip()
+    u.post = (d.get("post") or "").strip()
+    u.data_scope = scope
+    u.valid_to = valid_to
+
+    role_name = (d.get("role") or "").strip()
+    if role_name and role_name != u.main_role_name:
+        if u.id == request.user.id:
+            raise Conflict("不能修改自己的主角色；如需变更请由其他系统管理员操作")
+        role = Role.objects.filter(name=role_name).first()
+        if not role:
+            raise Invalid("角色不存在")
+        u.main_role = role
+        u.roles.set([role])
+    u.save()
+
+    after = {"name": u.name, "emp_no": u.emp_no, "phone": u.phone, "email": u.email,
+             "dept": u.dept, "post": u.post, "role": u.main_role_name,
+             "data_scope": u.data_scope, "valid_to": u.valid_to.isoformat() if u.valid_to else None}
+    changed = {k: [before[k], after[k]] for k in before if before[k] != after[k]}
+    audit(request, "修改", "user", u.id, before_after=changed or {"note": "无字段变更"},
+          note=d.get("reason", ""))
     return Response(user_dict(u, True))
 
 

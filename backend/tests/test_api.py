@@ -468,3 +468,32 @@ def test_admin_reset_password(client_for):
     # 写审计
     logs = admin.get("/api/v1/admin/audit-logs?page_size=20").data["items"]
     assert any(x["action"] == "重置密码" and str(x["ref_id"]) == str(uid) for x in logs)
+
+
+def test_admin_update_user_profile(client_for):
+    """账号档案编辑：仅系统管理员；姓名必填；角色/数据范围/有效期可改；不能改自己的主角色；写审计。"""
+    admin = client_for("系统管理员", "adm_up")
+    r = admin.post("/api/v1/admin/users", {"username": "up_t", "name": "原名", "role": "财务"}, format="json")
+    assert r.status_code == 201
+    uid = r.data["user_id"]
+
+    assert client_for("财务", "fin_up").put(f"/api/v1/admin/users/{uid}", {"name": "x"}, format="json").status_code == 403
+    assert admin.put(f"/api/v1/admin/users/{uid}", {"name": ""}, format="json").status_code == 422
+    assert admin.put(f"/api/v1/admin/users/{uid}", {"name": "x", "data_scope": "乱填"}, format="json").status_code == 422
+    assert admin.put(f"/api/v1/admin/users/{uid}", {"name": "x", "valid_to": "2027/12/31"}, format="json").status_code == 422
+
+    r = admin.put(f"/api/v1/admin/users/{uid}", {"name": "新名", "emp_no": "E100", "phone": "13800001111",
+                                                "email": "a@b.com", "dept": "财务部", "post": "会计",
+                                                "data_scope": "本部门", "role": "物业", "valid_to": "2027-12-31",
+                                                "reason": "调岗"}, format="json")
+    assert r.status_code == 200
+    assert (r.data["name"], r.data["role"], r.data["data_scope"], r.data["valid_to"]) == ("新名", "物业", "本部门", "2027-12-31")
+
+    row = [x for x in admin.get("/api/v1/admin/users").data["items"] if x["user_id"] == uid][0]
+    assert row["dept"] == "财务部" and row["emp_no"] == "E100"
+
+    me = [x for x in admin.get("/api/v1/admin/users").data["items"] if x["username"] == "adm_up"][0]
+    assert admin.put(f"/api/v1/admin/users/{me['user_id']}", {"name": me["name"], "role": "财务"}, format="json").status_code == 409
+
+    logs = admin.get("/api/v1/admin/audit-logs?page_size=20").data["items"]
+    assert any(x["action"] == "修改" and x["ref_type"] == "user" and str(x["ref_id"]) == str(uid) for x in logs)

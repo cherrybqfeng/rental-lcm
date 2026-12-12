@@ -167,6 +167,21 @@ async function addUser() {
   await reload()
   await openForm({ title: `账号 ${r.username} 已创建`, sub: '请当面或经安全渠道转交；仅此一次显示，首次登录须修改口令', submit: '我已记录', fields: [{ key: 'pw', label: '一次性口令', value: r.temp_password, full: true }] })
 }
+async function editProfile(u: Any) {
+  const ok = await formAction({ title: `编辑账号档案 · ${u.username}`, sub: '登录账号与状态不在此处修改；角色变更会立即生效并写审计', submit: '保存', wide: true, fields: [
+    { key: 'name', label: '姓名', required: true, value: u.name },
+    { key: 'emp_no', label: '工号', value: u.emp_no ?? '' },
+    { key: 'phone', label: '手机', value: u.phone ?? '' },
+    { key: 'email', label: '邮箱', value: u.email ?? '' },
+    { key: 'dept', label: '部门', value: u.dept ?? '' },
+    { key: 'post', label: '岗位', value: u.post ?? '' },
+    { key: 'role', label: '主角色', type: 'select', required: true, value: u.role, options: roles.value.map((x) => ({ value: x.name, label: x.name })) },
+    { key: 'data_scope', label: '数据范围', type: 'select', value: u.data_scope ?? '本部门', options: ['全部', '本部门及下属', '本部门', '仅本人'].map((x) => ({ value: x, label: x })) },
+    { key: 'valid_to', label: '有效期至', type: 'date', value: u.valid_to ?? '', placeholder: '留空表示长期有效' },
+    { key: 'reason', label: '修改原因', required: true, full: true, placeholder: '写入审计' }] },
+    (v) => api(`/admin/users/${u.user_id}`, { method: 'PUT', body: v }), '档案已更新')
+  if (ok) await reload()
+}
 async function resetPassword(u: Any) {
   const r = await formAction({ title: `重置账号口令 · ${u.username}`, sub: '生成新的一次性口令：旧会话立即失效，对方下次登录须改密；仅此处显示一次', submit: '确认重置', danger: true, fields: [
     { key: 'reason', label: '原因', required: true, full: true, placeholder: '写入审计' }] },
@@ -225,7 +240,7 @@ async function setStatus(u: Any, action: 'disable' | 'enable' | 'unlock', label:
           </table>
         </div>
         <div v-if="cur" class="grid2" style="margin-top:14px">
-          <div class="card"><h3>账号档案</h3>
+          <div class="card"><h3>账号档案<span v-if="canUser" class="lnk" style="float:right;font-size:12px;font-weight:400" @click="editProfile(cur)">编辑</span></h3>
             <div class="dl" style="grid-template-columns:repeat(2,auto)">
               <span class="dt">工号</span><span class="dv">{{ dash(cur.emp_no) }}</span><span class="dt">姓名</span><span class="dv">{{ cur.name }}</span>
               <span class="dt">登录账号</span><span class="dv mono">{{ cur.username }}</span><span class="dt">账号密码</span><span class="dv">••••••<a v-if="canUser" class="lnk" style="margin-left:8px;font-size:12px" @click="resetPassword(cur)">重置</a></span>
