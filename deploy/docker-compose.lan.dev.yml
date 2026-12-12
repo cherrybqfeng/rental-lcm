@@ -1,0 +1,83 @@
+# 本地测试版：用本地代码构建镜像，验证 docker-compose.lan.yml 配置是否正确。
+# 用法：docker compose --env-file env/lan.dev.env -f docker-compose.lan.dev.yml up -d
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+
+  mysql:
+    <<: *restart
+    image: mysql:8.4
+    command:
+      - "--character-set-server=utf8mb4"
+      - "--collation-server=utf8mb4_0900_ai_ci"
+      - "--log-bin=mysql-bin"
+      - "--binlog-expire-logs-seconds=1209600"
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DB}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+    volumes:
+      - ${DATA_DIR}/mysql:/var/lib/mysql
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  mongo:
+    <<: *restart
+    image: mongo:7
+    command: ["--auth"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD}
+    volumes:
+      - ${DATA_DIR}/mongo:/data/db
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "-u", "${MONGO_USER}", "-p", "${MONGO_PASSWORD}", "--eval", "db.adminCommand('ping').ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    <<: *restart
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+      args:
+        REQS: prod
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.lan
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
+      DJANGO_ALLOWED_HOSTS: ${LAN_HOST},web,backend
+      MYSQL_HOST: mysql
+      MYSQL_DB: ${MYSQL_DB}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MONGO_URL: mongodb://${MONGO_USER}:${MONGO_PASSWORD}@mongo:27017/?authSource=admin
+      SESSION_TTL_HOURS: "12"
+    depends_on:
+      mysql: {condition: service_healthy}
+      mongo: {condition: service_healthy}
+    networks: [app]
+
+  web:
+    <<: *restart
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    depends_on: [backend]
+    ports:
+      - "${LAN_PORT:-8080}:80"
+    networks: [app]
+    environment:
+      - REQUIRE_ACCESS=1
+
+networks:
+  app:
+    {}

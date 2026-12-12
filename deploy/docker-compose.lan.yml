@@ -1,0 +1,128 @@
+# 局域网部署（群晖 NAS + Container Manager，不用 Cloudflare Tunnel）。
+#
+# 部署方式：
+#   1. 打开群晖 Container Manager → 项目 → 新建
+#   2. 路径：/docker/rental-lcm
+#   3. 上传此文件 + env/lan.env
+#   4. 勾选「使用自定义.env文件」
+#   5. 点击「下一步」启动
+#
+# 访问：
+#   - 前端：http://<NAS_IP>:<LAN_PORT>  （默认 8080）
+#   - API：  同前端域名，Nginx 反代到 backend:8000
+
+# 注：不使用顶层 name: 字段，兼容 Compose v2.0（群晖 Container Manager 兼容）。
+# 项目名默认取所在文件夹名，容器会以该前缀命名。
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+
+  mysql:
+    <<: *restart
+    image: mysql:8.4
+    command:
+      - "--character-set-server=utf8mb4"
+      - "--collation-server=utf8mb4_0900_ai_ci"
+      - "--log-bin=mysql-bin"
+      - "--binlog-expire-logs-seconds=1209600"
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DB}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+    volumes:
+      - ${DATA_DIR}/mysql:/var/lib/mysql
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  mongo:
+    <<: *restart
+    image: mongo:7
+    command: ["--auth"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD}
+    volumes:
+      - ${DATA_DIR}/mongo:/data/db
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "-u", "${MONGO_USER}", "-p", "${MONGO_PASSWORD}", "--eval", "db.adminCommand('ping').ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    <<: *restart
+    image: ${REGISTRY}/rental-lcm-backend:${IMAGE_TAG}
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.lan
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
+      DJANGO_ALLOWED_HOSTS: ${LAN_HOST},web,backend
+      MYSQL_HOST: mysql
+      MYSQL_DB: ${MYSQL_DB}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MONGO_URL: mongodb://${MONGO_USER}:${MONGO_PASSWORD}@mongo:27017/?authSource=admin
+      SESSION_TTL_HOURS: "12"
+    depends_on:
+      mysql: {condition: service_healthy}
+      mongo: {condition: service_healthy}
+    networks: [app]
+    # 不发布端口：仅 Nginx 反代可访问
+
+  web:
+    <<: *restart
+    image: ${REGISTRY}/rental-lcm-web:${IMAGE_TAG}
+    depends_on: [backend]
+    ports:
+      - "${LAN_PORT:-8080}:80"
+    networks: [app]
+    environment:
+      - REQUIRE_ACCESS=1
+
+  # 定时任务：每日提醒扫描
+  scheduler:
+    <<: *restart
+    image: ${REGISTRY}/rental-lcm-backend:${IMAGE_TAG}
+    command: ["python", "manage.py", "run_reminder_scan", "--loop"]
+    environment:
+      TZ: Asia/Shanghai
+      DJANGO_SETTINGS_MODULE: config.settings.lan
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY}
+      DJANGO_ALLOWED_HOSTS: ${LAN_HOST}
+      MYSQL_HOST: mysql
+      MYSQL_DB: ${MYSQL_DB}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MONGO_URL: mongodb://${MONGO_USER}:${MONGO_PASSWORD}@mongo:27017/?authSource=admin
+    depends_on: [backend]
+    networks: [app]
+
+  # 数据库备份（镜像由 GitHub Actions 构建并推送到镜像仓库）
+  backup:
+    <<: *restart
+    image: ${REGISTRY}/rental-lcm-backup:${IMAGE_TAG}
+    environment:
+      TZ: Asia/Shanghai
+      MYSQL_HOST: mysql
+      MYSQL_DB: ${MYSQL_DB}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MONGO_URL: mongodb://${MONGO_USER}:${MONGO_PASSWORD}@mongo:27017/?authSource=admin
+      BACKUP_RETAIN: "100"
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT}
+    volumes:
+      - ${BACKUP_DIR}:/backups
+    depends_on:
+      mysql: {condition: service_healthy}
+      mongo: {condition: service_healthy}
+    networks: [app]
+
+networks:
+  app:
+    {}
