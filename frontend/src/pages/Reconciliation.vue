@@ -54,7 +54,7 @@ async function open(id: number) { const h = history.value.find((x) => x.id === i
 
 <template>
   <div class="main">
-    <a class="back" @click="router.push({ name: 'ledger' })">← 返回收款台账</a>
+    <a class="back" @click="router.push({ name: 'ledger' })">← 返回应收台账</a>
     <div class="pagehead">
       <div><h1>月度对账</h1><div class="sub">系统口径与源表逐分核对；差异逐项确认后签认，目标连续两个月差异为 0</div></div>
     </div>
