@@ -1,11 +1,13 @@
 name: images
 
-# main 分支 → 镜像标签 staging（供 test 环境拉取）
+# main 分支 → 镜像标签 staging（供 test / 局域网环境拉取）
 # 版本标签 vX.Y.Z → 镜像标签 vX.Y.Z（供生产拉取；需先在 GitHub Environments 的 production 审批）
+# 也支持在 Actions 页面手动触发（workflow_dispatch），便于任意分支出图
 on:
   push:
-    branches: [main]
+    branches: [main, "20261212"]
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,6 +26,8 @@ jobs:
         include:
           - {name: backend, context: backend}
           - {name: web, context: frontend}
+          # 备份容器（alpine + mariadb-client + mongodb-tools + age），NAS 上直接拉取，无需本地构建
+          - {name: backup, context: deploy/backup}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -34,13 +38,19 @@ jobs:
           IMG="ghcr.io/${OWNER,,}/rental-lcm-${{ matrix.name }}"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "list=$IMG:${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          else
+          elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
             echo "list=$IMG:staging,$IMG:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          else
+            # 非 main 分支：只打 sha 标签，避免覆盖 main 产出的 staging
+            echo "list=$IMG:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
       - uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
           push: true
           tags: ${{ steps.tags.outputs.list }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
