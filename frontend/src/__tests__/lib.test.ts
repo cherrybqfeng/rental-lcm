@@ -62,7 +62,7 @@ describe('新建合同向导', () => {
   const s = (o: Partial<WizardState> = {}): WizardState => ({
     tenant: { tenant_id: 'T-1', kyc_status: '通过' }, units: [{ unit_id: 'U1', rent_area: 100 }],
     dates: { sign_date: '2026-10-20', effective_date: '2026-10-25', delivery_date: '2026-11-01', rent_start: '2027-02-01', end_date: '2030-01-31' },
-    quarterly: 30000, escalationPct: 5, escalationBase: '上一年度租金', chips: [], freeMode: '', ...o,
+    quarterly: 30000, escalationPct: 5, escalationBase: '上一年度租金', chips: [], freeMode: '', payTerms: '押三付三', depositMonths: 3, ...o,
   })
   it('起租日 = 免租期止次日；单价由季度租金折算', () => {
     expect(nextDay('2027-01-31')).toBe('2027-02-01')

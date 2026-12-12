@@ -4,14 +4,20 @@ export type Any = Record<string, any>
 export interface Field {
   key: string
   label: string
-  type?: 'text' | 'date' | 'number' | 'select' | 'textarea'
+  type?: 'text' | 'date' | 'number' | 'select' | 'textarea' | 'multiselect'
   required?: boolean
   value?: string
+  /** 多选字段的默认选中项 */
+  values?: string[]
   placeholder?: string
   options?: { value: string; label: string }[]
   full?: boolean
   min?: number
   maxLength?: number
+  /** 只带值不渲染（如主键、外键） */
+  hidden?: boolean
+  /** 只读展示，不可编辑（值仍会随表单提交） */
+  disabled?: boolean
 }
 export interface RowsSpec {
   key: string

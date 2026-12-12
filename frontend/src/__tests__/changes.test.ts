@@ -111,12 +111,25 @@ describe('合同详情 · 变更与计划编辑', () => {
     const edits = w.findAll('.lnk').filter((l) => l.text() === '编辑')
     expect(edits.length).toBe(1) // 第 2 期已有核销，锁定
     await edits[0].trigger('click'); await settle()
-    expect(dialog.form!.spec.fields.map((f) => f.key)).toEqual(['amount', 'due_date', 'grace_days', 'reason'])
-    expect(dialog.form!.spec.fields[3].required).toBe(true)
-    await dialog.form!.spec.onSubmit!({ amount: '80', due_date: '2026-05-10', grace_days: '2', reason: '协商减免' })
-    expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({ amount: 80, due_date: '2026-05-10', grace_days: 2, reason: '协商减免' })
-    dialog.form!.resolve({ amount: '80', due_date: '2026-05-10', grace_days: '2', reason: '协商减免' }); await settle()
+    expect(dialog.form!.spec.fields.map((f) => f.key)).toEqual(['scope', 'amount', 'due_date', 'grace_days', 'reason'])
+    expect(dialog.form!.spec.fields[4].required).toBe(true)
+    await dialog.form!.spec.onSubmit!({ scope: 'this', amount: '80', due_date: '2026-05-10', grace_days: '2', reason: '协商减免' })
+    expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({ scope: 'this', amount: 80, due_date: '2026-05-10', grace_days: 2, reason: '协商减免' })
+    dialog.form!.resolve({ scope: 'this', amount: '80', due_date: '2026-05-10', grace_days: '2', reason: '协商减免' }); await settle()
     expect(dialog.toast).toBe('已保存；计划合计 ¥200.00 → ¥180.00')
+  })
+
+  it('收款计划：选「该帐期及后续」时提示级联更新期数', async () => {
+    const calls = mockApi({ ...base(['contract.view:full', 'plan.edit_unreconciled:full']),
+      'PATCH /receivables/B1/edit': () => ({ amount: 80, scope: 'subsequent', cascade_count: 3, cascade_errors: [] }) })
+    const { w } = await mountApp('/contracts/C-1')
+    await tab(w, '收款计划'); await settle()
+    const edits = w.findAll('.lnk').filter((l) => l.text() === '编辑')
+    await edits[0].trigger('click'); await settle()
+    await dialog.form!.spec.onSubmit!({ scope: 'subsequent', amount: '80', due_date: '2026-05-10', grace_days: '2', reason: '统一调价' })
+    expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({ scope: 'subsequent', amount: 80, due_date: '2026-05-10', grace_days: 2, reason: '统一调价' })
+    dialog.form!.resolve({ scope: 'subsequent', amount: '80', due_date: '2026-05-10', grace_days: '2', reason: '统一调价' }); await settle()
+    expect(dialog.toast).toBe('已保存；级联更新了 3 期')
   })
 
   it('无 plan.edit_unreconciled 权限：没有计划编辑入口', async () => {

@@ -5,7 +5,7 @@ import { api } from '../api/client'
 import Pager from '../components/Pager.vue'
 import { usePage } from '../composables/usePage'
 import { can } from '../stores/auth'
-import { formAction, openForm } from '../stores/dialog'
+import { confirmBox, formAction, openForm } from '../stores/dialog'
 import { dash } from '../lib/format'
 import type { Any } from '../lib/forms'
 

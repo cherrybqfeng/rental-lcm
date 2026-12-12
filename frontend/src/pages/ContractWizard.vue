@@ -115,7 +115,7 @@ async function saveDraft() {
   submitting.value = true
   idem ||= crypto.randomUUID?.() ?? String(Date.now())
   // Build minimal payload for draft (skip strict validation)
-  const draftPayload = {
+  const draftPayload: Any = {
     tenant_id: s.tenant?.tenant_id,
     units: s.units,
     escalation_rate: s.escalationPct / 100,

@@ -17,9 +17,9 @@ watch(spec, async (s) => {
   Object.keys(values).forEach((k) => delete values[k])
   rows.value = []
   if (!s) return
-  for (const f of s.fields) values[f.key] = f.value ?? (f.type === 'select' ? f.options?.[0]?.value ?? '' : '')
+  for (const f of s.fields) values[f.key] = f.type === 'multiselect' ? [...(f.values ?? [])] : f.value ?? (f.type === 'select' ? f.options?.[0]?.value ?? '' : '')
   await nextTick()
-  root.value?.querySelector<HTMLElement>('input, select, textarea')?.focus()
+  root.value?.querySelector<HTMLElement>('input:not([type=checkbox]), select, textarea')?.focus()
 })
 
 function addRow() {
@@ -64,7 +64,7 @@ function answer(v: boolean) {
   c?.resolve(v)
 }
 
-const isLong = (f: Field) => f.full || f.type === 'textarea'
+const isLong = (f: Field) => f.full || f.type === 'textarea' || f.type === 'multiselect'
 </script>
 
 <template>
@@ -78,14 +78,22 @@ const isLong = (f: Field) => f.full || f.type === 'textarea'
         </div>
         <div class="m-body">
           <div class="f-grid">
-            <div v-for="f in spec.fields" :key="f.key" :class="{ full: isLong(f) }">
-              <label>{{ f.label }}<span v-if="f.required" class="req">*</span></label>
-              <select v-if="f.type === 'select'" v-model="values[f.key]">
-                <option v-for="o in f.options" :key="o.value" :value="o.value">{{ o.label }}</option>
-              </select>
-              <textarea v-else-if="f.type === 'textarea'" v-model="values[f.key]" :placeholder="f.placeholder" rows="3" class="ta"></textarea>
-              <input v-else v-model="values[f.key]" :placeholder="f.placeholder || (f.type === 'date' ? 'YYYY-MM-DD' : '')" :inputmode="f.type === 'number' ? 'decimal' : undefined" />
-            </div>
+            <template v-for="f in spec.fields" :key="f.key">
+              <div v-if="!f.hidden" :class="{ full: isLong(f) }">
+                <label>{{ f.label }}<span v-if="f.required" class="req">*</span></label>
+                <select v-if="f.type === 'select'" v-model="values[f.key]" :disabled="f.disabled">
+                  <option v-for="o in f.options" :key="o.value" :value="o.value">{{ o.label }}</option>
+                </select>
+                <div v-else-if="f.type === 'multiselect'" class="ms">
+                  <label v-for="o in f.options" :key="o.value" class="ms-i">
+                    <input type="checkbox" :value="o.value" v-model="values[f.key]" :disabled="f.disabled" />
+                    <span>{{ o.label }}</span>
+                  </label>
+                </div>
+                <textarea v-else-if="f.type === 'textarea'" v-model="values[f.key]" :placeholder="f.placeholder" :disabled="f.disabled" rows="3" class="ta"></textarea>
+                <input v-else v-model="values[f.key]" :placeholder="f.placeholder || (f.type === 'date' ? 'YYYY-MM-DD' : '')" :disabled="f.disabled" :inputmode="f.type === 'number' ? 'decimal' : undefined" />
+              </div>
+            </template>
           </div>
           <template v-if="spec.rows">
             <div class="f-sec" style="margin-top:16px">{{ spec.rows.title }}</div>
@@ -125,5 +133,8 @@ const isLong = (f: Field) => f.full || f.type === 'textarea'
 <style scoped>
 .form-err{color:var(--bad);font-size:12px;margin-top:12px;min-height:16px}
 .ta{width:100%;border:1px solid #dbe3ee;border-radius:7px;padding:7px 10px;font:inherit;resize:vertical}
+.ms{max-height:180px;overflow:auto;border:1px solid #dbe3ee;border-radius:7px;padding:6px 10px;background:#fff}
+.ms-i{display:flex;align-items:center;gap:7px;font-size:12.5px;padding:4px 0;cursor:pointer;font-weight:400}
+.ms-i input{width:auto;margin:0}
 .app-toast{position:fixed;top:16px;left:50%;transform:translateX(-50%);background:#1d2433;color:#fff;padding:9px 18px;border-radius:8px;font-size:13px;z-index:400;max-width:80vw;box-shadow:var(--shadow)}
 </style>
