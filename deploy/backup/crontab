@@ -1,3 +1,6 @@
 # 每小时一份（RPO ≤ 1h）；每日 02:30 一份「daily」。数据量级千级，逻辑全量备份开销很小。
-0 * * * *   /usr/local/bin/backup.sh hourly
-30 2 * * *  /usr/local/bin/backup.sh daily
+# 注：本文件安装在 /etc/cron.d/ 下，每行需额外的「用户」字段（Debian cron 约定）。
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+0 * * * *   root /usr/local/bin/backup.sh hourly
+30 2 * * *  root /usr/local/bin/backup.sh daily
