@@ -119,4 +119,38 @@ class ReceivableEditView(APIView):
         out = receivable_item(r)
         out["plan_total"] = float(c.plan_total)
         out["plan_total_before"] = float(before_total) if before_total is not None else None
+        out["scope"] = ba.get("scope")
+        out["cascade_count"] = ba.get("cascade_count", 0)
+        out["cascade_errors"] = ba.get("cascade_errors", [])
         return Response(out)
+
+
+class ReceivableEditRetryView(APIView):
+    """重试级联更新失败的期次。"""
+    perm_map = {"POST": "plan.edit_unreconciled"}
+
+    @transaction.atomic
+    def post(self, request, bill_no):
+        r = Receivable.objects.select_for_update().select_related("contract__tenant").filter(bill_no=bill_no).first()
+        if not r:
+            raise ApiError("NOT_FOUND", "账单不存在", 404)
+        failed_bills = request.data.get("failed_bills", [])
+        if not failed_bills:
+            raise Invalid("请提供需要重试的失败期次列表", [{"field": "failed_bills", "reason": "必填"}])
+        if r.contract.lc not in ("leasing", "amended", "signed", "expired"):
+            raise Conflict("该合同当前状态不可编辑收款计划")
+
+        result = chg.retry_cascade_edit(r, failed_bills)
+        c = r.contract
+        before_total = c.plan_total
+        chg._sum_plan(c)
+
+        audit(request, "修改", "bill", r.bill_no, note=f"重试级联更新 {result['retry_count']} 期")
+        return Response({
+            "scope": result["scope"],
+            "cascade_count": result["cascade_count"],
+            "cascade_errors": result["cascade_errors"],
+            "retry_count": result["retry_count"],
+            "plan_total": float(c.plan_total),
+            "plan_total_before": float(before_total) if before_total is not None else None,
+        })

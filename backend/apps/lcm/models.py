@@ -98,6 +98,22 @@ class AgencyFeeRule(models.Model):
     gap_days = models.PositiveSmallIntegerField(default=90)
     effective_from = models.DateField()
     effective_to = models.DateField(null=True, blank=True)
+
+
+class PayTermsDict(models.Model):
+    """付款方式字典：押 X 付 Y 配置，管理员维护。"""
+    code = models.CharField(max_length=16, unique=True)  # 如：押一付一、押三付三
+    deposit_months = models.PositiveSmallIntegerField(default=1)  # X：押金月数
+    cycle_months = models.PositiveSmallIntegerField(default=1)  # Y：付款周期月数
+    description = models.CharField(max_length=100, blank=True)
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['sort_order', 'code']
+        verbose_name = "付款方式"
+        verbose_name_plural = "付款方式字典"
     created_by = models.CharField(max_length=64, blank=True)
 
 
@@ -338,3 +354,34 @@ class Reconciliation(models.Model):
     signed_by = models.CharField(max_length=64, blank=True)
     signed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class DictType(models.Model):
+    """字典类型：如 unit_status、tenant_type、pay_terms 等。"""
+    code = models.CharField(max_length=32, unique=True, help_text="内部编码，如 unit_status")
+    name = models.CharField(max_length=64, help_text="显示名称，如 房号状态")
+    description = models.CharField(max_length=200, blank=True)
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["sort_order", "code"]
+
+
+class DictItem(models.Model):
+    """字典项：属于某个 DictType。"""
+    type = models.ForeignKey(DictType, on_delete=models.CASCADE, related_name="items")
+    code = models.CharField(max_length=64, help_text="值编码，如 在租")
+    label = models.CharField(max_length=128, help_text="显示文本，如 在租")
+    description = models.CharField(max_length=200, blank=True)
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    # 扩展字段：用于付款方式等需要额外属性的字典类型
+    deposit_months = models.PositiveSmallIntegerField(null=True, blank=True, help_text="押金月数")
+    cycle_months = models.PositiveSmallIntegerField(null=True, blank=True, help_text="付款周期月数")
+
+    class Meta:
+        ordering = ["sort_order", "code"]
+        unique_together = [("type", "code")]

@@ -12,6 +12,8 @@ export interface WizardState {
   escalationBase: string
   chips: string[]
   freeMode: string
+  payTerms: string  // 付款方式字典编码
+  depositMonths: number
 }
 
 export const DATE_FIELDS: { key: string; label: string; required: boolean }[] = [
@@ -68,6 +70,8 @@ export function buildPayload(s: WizardState): Any {
     tenant_id: s.tenant?.tenant_id, units: s.units, escalation_rate: s.escalationPct / 100,
     rent_concessions: s.chips.map((i) => CONCESSION_OPTIONS[Number(i)]?.c).filter(Boolean),
     monthly_rent: +(s.quarterly / 3).toFixed(2), rent_free_mode: s.freeMode,
+    pay_terms: s.payTerms || '押三付三',
+    deposit_months: s.depositMonths ?? 3,
   }
   for (const f of DATE_FIELDS) if (s.dates[f.key]) p[f.key] = s.dates[f.key]
   return p

@@ -4,7 +4,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { run, usePage } from '../composables/usePage'
-import { toast } from '../stores/dialog'
+import { confirmBox, formAction, toast } from '../stores/dialog'
 import { fmtArea, fmtMoney, todayLocal } from '../lib/format'
 import { CONCESSION_OPTIONS, DATE_FIELDS, buildPayload, listPrice, nextDay, totalArea, validateWizard, type WizardState } from '../lib/wizard'
 import { isDate, type Any } from '../lib/forms'
@@ -16,17 +16,30 @@ const tenants = ref<Any[]>([])
 const units = ref<Any[]>([])
 const tq = ref('')
 const tLevel = ref('')
-const s = reactive<WizardState>({ tenant: null, units: [], dates: { sign_date: todayLocal() }, quarterly: 0, escalationPct: 0, escalationBase: '上一年度租金', chips: [], freeMode: '' })
+const s = reactive<WizardState>({ tenant: null, units: [], dates: { sign_date: todayLocal() }, quarterly: 0, escalationPct: 0, escalationBase: '上一年度租金', chips: [], freeMode: '', payTerms: '押三付三', depositMonths: 3 })
 const quarterlyText = ref('')
 const quote = ref<Any | null>(null)
 const submitting = ref(false)
 let idem = ''
+const payTermsList = ref<Any[]>([])
 
-const { loading } = usePage(async () => {
-  const [t, u] = await Promise.all([api('/tenants?page_size=200'), api('/units').catch(() => [])])
+const { loading, reload } = usePage(async () => {
+  const [t, u, d] = await Promise.all([api('/tenants?page_size=200'), api('/units').catch(() => []), api('/dict-items?type_code=pay_terms').catch(() => ({ items: [] }))])
   tenants.value = t.items
   units.value = u
+  payTermsList.value = d.items
+  if (payTermsList.value.length && !payTermsList.value.some((x: Any) => x.code === s.payTerms)) {
+    s.payTerms = payTermsList.value[0].code
+  }
+  updateDepositFromDict()
 })
+
+function updateDepositFromDict() {
+  const item = payTermsList.value.find((x: Any) => x.code === s.payTerms)
+  if (item && item.deposit_months != null) s.depositMonths = Number(item.deposit_months)
+}
+
+watch(() => s.payTerms, updateDepositFromDict)
 
 const shownTenants = computed(() => tenants.value.filter((t) => (!tq.value || `${t.name}${t.contact}${t.tenant_id}`.includes(tq.value)) && (!tLevel.value || t.credit_level === tLevel.value)))
 const selectable = computed(() => units.value.filter((u) => !['在租', '退租中'].includes(u.unit_status)))
@@ -61,9 +74,26 @@ watch(() => [listPrice(s), s.dates.rent_start, s.dates.end_date, s.escalationPct
 })
 watch(() => JSON.stringify([s.tenant?.tenant_id, s.units, s.dates, s.quarterly, s.escalationPct, s.chips]), () => (idem = ''))
 
+async function createTenant() {
+  const ok = await formAction({ title: '新增客户', sub: '公司必填信用代码；个人必填证件号（脱敏存储）', submit: '创建客户', wide: true, fields: [
+    { key: 'name', label: '客户名称', required: true, placeholder: '如：某某科技有限公司' },
+    { key: 'tenant_type', label: '客户类型', type: 'select', required: true, value: '公司', options: [{ value: '公司', label: '公司' }, { value: '个人', label: '个人' }] },
+    { key: 'credit_code', label: '信用代码 / 证件号', required: true, placeholder: '统一社会信用代码或个人身份证号' },
+    { key: 'contact', label: '主要联系人', placeholder: '姓名' },
+    { key: 'phone', label: '联系电话', placeholder: '手机号' },
+    { key: 'email', label: '邮箱', placeholder: 'name@example.com' },
+    { key: 'legal_rep', label: '法定代表人', placeholder: '个体户/公司填写' },
+    { key: 'industry', label: '所属行业', placeholder: '如：科技 / 零售' },
+    { key: 'source_channel', label: '来源渠道', placeholder: '如：中介 / 自拓' },
+  ] },
+    (v) => api('/tenants', { method: 'POST', body: v }).then((res) => { tenants.value.push(res); s.tenant = res; return true }), '客户已创建')
+  if (ok) await reload()
+}
+
 const stepOk = computed(() => {
   if (step.value === 1) return !!s.tenant && !tenantBlock.value
   if (step.value === 2) return s.units.length > 0
+  if (step.value === 4) return !!(s.payTerms && s.depositMonths > 0)
   return true
 })
 function next() { if (stepOk.value) step.value = Math.min(step.value + 1, 5); else toast(step.value === 1 ? tenantBlock.value || '请选择客户' : '请至少选择一个空置房号') }
@@ -76,6 +106,30 @@ async function submit() {
   if (c) {
     const ok = await run(() => api(`/contracts/${encodeURIComponent(c.contract_no)}/transitions`, { method: 'POST', body: { to: 'pending_sign' } }), `合同 ${c.contract_no} 已提交送审`)
     if (ok) { await router.push({ name: 'contract-detail', params: { no: c.contract_no } }); return }
+    await router.push({ name: 'contract-detail', params: { no: c.contract_no } })
+  }
+  submitting.value = false
+}
+
+async function saveDraft() {
+  submitting.value = true
+  idem ||= crypto.randomUUID?.() ?? String(Date.now())
+  // Build minimal payload for draft (skip strict validation)
+  const draftPayload = {
+    tenant_id: s.tenant?.tenant_id,
+    units: s.units,
+    escalation_rate: s.escalationPct / 100,
+    rent_concessions: s.chips.map((i) => CONCESSION_OPTIONS[Number(i)]?.c).filter(Boolean),
+    monthly_rent: s.quarterly > 0 ? +(s.quarterly / 3).toFixed(2) : 0,
+    rent_free_mode: s.freeMode,
+    pay_terms: s.payTerms || '押三付三',
+    deposit_months: s.depositMonths ?? 3,
+    is_draft: true,
+  }
+  // Add dates if filled
+  for (const f of DATE_FIELDS) if (s.dates[f.key]) draftPayload[f.key] = s.dates[f.key]
+  const c = await run(() => api('/contracts', { method: 'POST', body: draftPayload, headers: { 'Idempotency-Key': idem } }), '草稿已保存')
+  if (c) {
     await router.push({ name: 'contract-detail', params: { no: c.contract_no } })
   }
   submitting.value = false
@@ -98,7 +152,10 @@ async function submit() {
     <div v-show="step === 1" class="grid2o">
       <div class="card t">
         <div style="padding:12px 14px;border-bottom:1px solid var(--line)">
-          <h3 style="margin:0 0 10px">第 1 步 · 选择客户</h3>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin:0 0 10px">
+            <h3 style="margin:0">第 1 步 · 选择客户</h3>
+            <button class="btn btn-p btn-s" @click="createTenant">＋ 新建客户</button>
+          </div>
           <div class="filters" style="margin:0">
             <input v-model="tq" class="inp" style="width:200px" placeholder="搜索客户名称 / 联系人 / 编号…" />
             <select v-model="tLevel" class="sel"><option value="">等级：全部</option><option>A</option><option>B</option><option>C</option></select>
@@ -115,7 +172,7 @@ async function submit() {
               <td><span class="badge" :class="t.kyc_status === '通过' ? 'b-ok' : 'b-warn'">{{ t.kyc_status }}</span></td>
               <td>{{ t.contact || '—' }}</td><td class="num">{{ t.contract_count }}</td><td class="num">{{ fmtMoney(t.outstanding) }}</td>
             </tr>
-            <tr v-if="!shownTenants.length"><td colspan="8" class="empty">{{ loading ? '载入中…' : '没有符合条件的客户' }}</td></tr>
+            <tr v-if="!shownTenants.length"><td colspan="8" class="empty">{{ loading ? '载入中…' : '没有符合条件的客户，可点击右上角「新建客户」' }}</td></tr>
           </tbody>
         </table>
       </div>
@@ -168,7 +225,7 @@ async function submit() {
       <div class="f-grid" style="grid-template-columns:repeat(3,1fr)">
         <div v-for="f in DATE_FIELDS" :key="f.key">
           <label>{{ f.label }}<span v-if="f.required" class="req">*</span></label>
-          <input v-model="s.dates[f.key]" placeholder="YYYY-MM-DD" @change="f.key === 'free_end' && onFreeEnd()" />
+          <input v-model="s.dates[f.key]" type="date" @change="f.key === 'free_end' && onFreeEnd()" />
         </div>
         <div><label>免租性质 / 追回口径</label><input v-model="s.freeMode" placeholder="如：组合 · 按比例追回" /></div>
       </div>
@@ -184,6 +241,16 @@ async function submit() {
           <div><label>计租面积（㎡）</label><input :value="fmtArea(totalArea(s))" readonly /></div>
           <div><label>每年递增（%）</label><input v-model.number="s.escalationPct" inputmode="decimal" placeholder="如 5" /></div>
           <div><label>递增基数</label><select v-model="s.escalationBase"><option>上一年度租金</option><option>首年租金</option></select></div>
+          <div class="full">
+            <label>付款方式 / 押金<span class="req">*</span></label>
+            <div style="display:flex;gap:10px;align-items:center;margin-top:6px">
+              <select v-model="s.payTerms" style="flex:1">
+                <option v-for="p in payTermsList" :key="p.code" :value="p.code">{{ p.label }}</option>
+              </select>
+              <span style="white-space:nowrap;color:#8a96ad">押金 = {{ s.depositMonths }} 个月租金</span>
+              <span class="mono">{{ quote ? fmtMoney(quote.monthly_rent * s.depositMonths) : '—' }}</span>
+            </div>
+          </div>
           <div class="full">
             <label>优惠方式（可多选，先免后折）</label>
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
@@ -219,7 +286,7 @@ async function submit() {
           <span class="dt">递增 / 优惠</span><span class="dv mono">{{ s.escalationPct ? `每年 ${s.escalationPct}%` : '无递增' }} · {{ s.chips.map((i) => CONCESSION_OPTIONS[Number(i)].label).join('、') || '无优惠' }}</span><span></span>
           <span class="dt">月租金 / 全周期应收</span><span class="dv mono">{{ quote ? `${fmtMoney(quote.monthly_rent)} / ${fmtMoney(quote.total_receivable)}` : '—' }}</span><span></span>
           <span class="dt">NER / 让利率</span><span class="dv mono">{{ quote ? `¥${Number(quote.ner).toFixed(2)} · ${(quote.concession_rate * 100).toFixed(1)}%` : '—' }}</span><span v-if="quote?.warn" class="badge b-warn">＞8% 待复核</span><span v-else></span>
-          <span class="dt">付款 / 押金</span><span class="dv mono">押三付三 · {{ quote ? fmtMoney(quote.monthly_rent * 3) : '—' }}</span><span></span>
+          <span class="dt">付款 / 押金</span><span class="dv mono">{{ s.payTerms }} · {{ s.depositMonths }}个月 · {{ quote ? fmtMoney(quote.monthly_rent * s.depositMonths) : '—' }}</span><span></span>
         </div>
       </div>
       <div class="card">
@@ -230,8 +297,11 @@ async function submit() {
           <div v-if="quote?.warn"><span class="badge b-warn">⚠</span> {{ quote.warn }}（标记复核，不阻断）</div>
         </div>
         <div style="border-top:1px dashed var(--line);margin:12px 0"></div>
-        <button class="btn btn-p" style="width:100%;padding:9px" :disabled="submitting || !!errors.length" @click="submit">提交并送审（草稿 → 待签约）</button>
-        <div style="font-size:11.5px;color:#8a96ad;margin-top:8px">提交后生成合同号；用印与签署版扫描件上传后，在合同详情里「确认签署」「起租生效」。</div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <button class="btn btn-o" style="width:100%;padding:9px" :disabled="submitting" @click="saveDraft">保存草稿</button>
+          <button class="btn btn-p" style="width:100%;padding:9px" :disabled="submitting || !!errors.length" @click="submit">提交并送审（草稿 → 待签约）</button>
+        </div>
+        <div style="font-size:11.5px;color:#8a96ad;margin-top:8px">保存草稿后可继续编辑；提交并送审后合同号正式生效。</div>
       </div>
     </div>
 

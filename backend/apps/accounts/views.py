@@ -187,9 +187,20 @@ class RolePermsView(APIView):
     perm_map = {"GET": "user.view", "PUT": "role.manage"}
 
     def get(self, request, role_id):
-        return Response({"items": [{"code": p.code, "name": MATRIX.get(p.code, (p.code,))[0], "level": p.level,
-                                    "need_2fa": p.need_2fa, "sensitive": p.code in SENSITIVE}
-                                   for p in RolePermission.objects.filter(role_id=role_id).order_by("code")]})
+        role = Role.objects.filter(pk=role_id).first()
+        if not role:
+            raise ApiError("NOT_FOUND", "角色不存在", 404)
+        # 从数据库获取已设置的权限
+        db_perms = {p.code: p for p in RolePermission.objects.filter(role_id=role_id)}
+        # 返回 MATRIX 中定义的所有权限项（包括数据库中没有的）
+        items = []
+        for code, (name, levels) in MATRIX.items():
+            db_perm = db_perms.get(code)
+            level = db_perm.level if db_perm else "none"
+            need_2fa = db_perm.need_2fa if db_perm else (code in SENSITIVE)
+            items.append({"code": code, "name": name, "level": level,
+                         "need_2fa": need_2fa, "sensitive": code in SENSITIVE})
+        return Response({"items": items})
 
     @transaction.atomic
     def put(self, request, role_id):

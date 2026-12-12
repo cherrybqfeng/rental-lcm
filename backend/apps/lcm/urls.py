@@ -2,6 +2,7 @@ from django.urls import path
 
 from . import views as v
 from . import views_changes as vc
+from . import views_dicts as vd
 from . import views_import as vi
 
 urlpatterns = [
@@ -15,6 +16,7 @@ urlpatterns = [
     path("changes/apply-due", vc.ChangeApplyDueView.as_view()),
     path("changes/<str:no>", vc.ChangeDetailView.as_view()),
     path("receivables/<str:bill_no>/edit", vc.ReceivableEditView.as_view()),
+    path("receivables/<str:bill_no>/edit/retry", vc.ReceivableEditRetryView.as_view()),
     path("contracts/<str:cid>/receipts", v.ContractReceiptsView.as_view()),
     path("contracts/<str:cid>/documents", v.DocumentsView.as_view()),
     path("quotes/calc", v.QuoteCalcView.as_view()),
@@ -25,8 +27,11 @@ urlpatterns = [
     path("tenants", v.TenantsView.as_view()),
     path("tenants/<str:tid>", v.TenantDetailView.as_view()),
     path("units", v.UnitsView.as_view()),
+    path("units/add", v.UnitAddView.as_view()),
+    path("units/<path:unit_id>", v.UnitDetailView.as_view()),
     path("units/<path:unit_id>/split", v.UnitSplitView.as_view()),
     path("units/<path:unit_id>/status", v.UnitStatusView.as_view()),
+    path("units/merge", v.UnitMergeView.as_view()),
     path("agents", v.AgentsView.as_view()),
     path("agents/agency-fee-rules", v.AgencyFeeRulesView.as_view()),
     path("commissions", v.CommissionsView.as_view()),
@@ -45,6 +50,10 @@ urlpatterns = [
     path("reminders/scan", v.ReminderScanView.as_view()),
     path("reminders/<int:rid>/read", v.ReminderReadView.as_view()),
     path("approvals", v.ApprovalsView.as_view()),
+    path("dict-types", vd.DictTypesView.as_view()),
+    path("dict-types/<int:pk>", vd.DictTypeDetailView.as_view()),
+    path("dict-items", vd.DictItemsView.as_view()),
+    path("dict-items/<int:pk>", vd.DictItemDetailView.as_view()),
     path("imports", vi.ImportsView.as_view()),
     path("imports/<str:import_id>", vi.ImportDetailView.as_view()),
     path("imports/<str:import_id>/mapping", vi.ImportMappingView.as_view()),

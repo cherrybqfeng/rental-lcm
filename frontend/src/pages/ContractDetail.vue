@@ -123,14 +123,67 @@ async function reverseReceipt(r: Any) {
   if (ok) await loadTab()
 }
 async function editBill(b: Any) {
-  const ok = await formAction({ title: `编辑收款计划 · 第 ${plan.value.items.findIndex((x) => x.bill_no === b.bill_no) + 1} 期`, sub: `${b.period_from} ~ ${b.period_to} · 仅未核销期次可改，前后值写入审计`, submit: '保存', fields: [
+  const idx = plan.value.items.findIndex((x) => x.bill_no === b.bill_no) + 1
+  const ok = await formAction({ title: `编辑收款计划 · 第 ${idx} 期`, sub: `${b.period_from} ~ ${b.period_to} · 仅未核销期次可改，前后值写入审计`, submit: '保存', fields: [
+    { key: 'scope', label: '适用范围', type: 'select', required: true, value: 'this', options: [
+      { value: 'this', label: '仅该帐期' },
+      { value: 'subsequent', label: '该帐期及后续所有帐期（根据付款频率重算应付日）' }
+    ]},
     { key: 'amount', label: '应收金额（元）', type: 'number', required: true, min: 0, value: String(b.amount) },
     { key: 'due_date', label: '应付日', type: 'date', required: true, value: b.due_date },
     { key: 'grace_days', label: '宽限天数', type: 'number', min: 0, value: String(b.grace_days ?? 0) },
     { key: 'reason', label: '修改原因', required: true, full: true, placeholder: '如：协商减免 / 开票调整' }] },
-    (v) => api(`/receivables/${encodeURIComponent(b.bill_no)}/edit`, { method: 'PATCH', body: { amount: Number(v.amount), due_date: v.due_date, grace_days: Number(v.grace_days), reason: v.reason } }))
+    (v) => api(`/receivables/${encodeURIComponent(b.bill_no)}/edit`, { method: 'PATCH', body: {
+      amount: Number(v.amount),
+      due_date: v.due_date,
+      grace_days: Number(v.grace_days),
+      scope: v.scope,
+      reason: v.reason
+    } }))
   if (ok && ok !== true) {
-    toast(ok.plan_total_before != null && ok.plan_total !== ok.plan_total_before ? `已保存；计划合计 ${fmtMoney(ok.plan_total_before)} → ${fmtMoney(ok.plan_total)}` : '已保存')
+    let msg = '已保存'
+    let hasCascadeErrors = false
+    // Show plan total change if applicable
+    if (ok.plan_total_before != null && ok.plan_total !== ok.plan_total_before) {
+      msg += `；计划合计 ${fmtMoney(ok.plan_total_before)} → ${fmtMoney(ok.plan_total)}`
+    }
+    // Show cascade count if scope was 'subsequent'
+    if (ok.scope === 'subsequent') {
+      if (ok.cascade_count > 0) {
+        msg += `；级联更新了 ${ok.cascade_count} 期`
+      }
+      // Show cascade errors and retry button if any
+      if (ok.cascade_errors && ok.cascade_errors.length > 0) {
+        hasCascadeErrors = true
+        const count = ok.cascade_errors.length
+        const first = ok.cascade_errors[0]
+        msg += `；级联更新失败 ${count} 期（第 ${first.seq} 期：${first.error}）`
+      }
+    }
+    toast(msg, 6000)
+
+    // Show retry button for cascade errors
+    if (hasCascadeErrors && ok.cascade_errors && ok.cascade_errors.length > 0) {
+      if (await confirmBox(`级联更新失败 ${ok.cascade_errors.length} 期，是否重试失败的期次？`)) {
+        const retryOk = await run(() => api(`/receivables/${encodeURIComponent(b.bill_no)}/edit/retry`, {
+          method: 'POST',
+          body: { failed_bills: ok.cascade_errors }
+        }), '重试完成')
+        if (retryOk && retryOk !== true) {
+          let retryMsg = '重试完成'
+          if (retryOk.plan_total_before != null && retryOk.plan_total !== retryOk.plan_total_before) {
+            retryMsg += `；计划合计 ${fmtMoney(retryOk.plan_total_before)} → ${fmtMoney(retryOk.plan_total)}`
+          }
+          if (retryOk.cascade_count > 0) {
+            retryMsg += `；本次级联更新 ${retryOk.cascade_count} 期`
+          }
+          if (retryOk.cascade_errors && retryOk.cascade_errors.length > 0) {
+            retryMsg += `；仍有 ${retryOk.cascade_errors.length} 期失败，请检查数据后手动处理`
+          }
+          toast(retryMsg, 6000)
+        }
+      }
+    }
     await reload()
   }
 }

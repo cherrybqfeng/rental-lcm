@@ -12,6 +12,7 @@ from django.utils import timezone
 from apps.core.errors import Conflict, Invalid
 from domain.money import D, q2, q4
 from domain.plan_engine import daily_rates, parse_pay_terms, period_amount, periods_between, plan_total
+from domain.rent_engine import add_months
 
 from .models import Change, Contract, ContractUnit, Receivable, Tenant
 
@@ -250,25 +251,128 @@ def apply_due_changes(today: date | None = None, actor: str = "系统") -> list[
 
 
 def edit_bill(b: Receivable, body: dict) -> dict:
-    """未核销期次的逐期编辑：应付日 / 金额 / 宽限天数。返回前后值。"""
+    """未核销期次的逐期编辑：应付日 / 金额 / 宽限天数。返回前后值。
+    scope='this' - 仅修改当前期次（默认）
+    scope='subsequent' - 修改当前期次及后续所有帐期
+    """
     if b.void:
         raise Conflict("该期已作废")
     if b.received > 0:
         raise Conflict("该期已有核销，已核销期次锁定，不可编辑")
+
+    contract = b.contract
+    scope = body.get("scope", "this")
     before, after = {}, {}
+    cascade_count = 0
+    cascade_errors = []
+
+    # Get payment cycle from contract pay_terms (defaults to 1 month if not found)
+    try:
+        _, cycle = parse_pay_terms(contract.pay_terms or "押一付一")
+    except ValueError:
+        cycle = 1
+
     if "due_date" in body:
         nd = _date(body["due_date"], "应付日")
         before["due_date"], after["due_date"] = b.due_date.isoformat(), nd.isoformat()
         b.due_date = nd
+
+        # Cascade: update subsequent bills' due dates based on cycle
+        if scope == "subsequent":
+            subsequent = Receivable.objects.filter(
+                contract=contract, void=False, seq__gt=b.seq
+            ).order_by("seq")
+            cur = nd
+            for r in subsequent:
+                if r.received > 0:
+                    # Skip bills that have been received
+                    continue
+                try:
+                    cur = add_months(cur, cycle)
+                    r.due_date = cur
+                    r.save(update_fields=["due_date"])
+                    cascade_count += 1
+                except Exception as e:
+                    cascade_errors.append({"seq": r.seq, "bill_no": r.bill_no, "error": str(e)})
+
     if "amount" in body:
         amt = q2(_num(body["amount"], "应收金额", D("0.01")))
         before["amount"], after["amount"] = float(b.amount), float(amt)
         b.amount = amt
+
     if "grace_days" in body:
         g = int(_num(body["grace_days"], "宽限天数", D(0), D(60)))
         before["grace_days"], after["grace_days"] = b.grace_days, g
         b.grace_days = g
+
+        # Cascade: update subsequent bills' grace_days if scope is subsequent
+        if scope == "subsequent":
+            try:
+                updated = Receivable.objects.filter(
+                    contract=contract, void=False, seq__gt=b.seq, received=0
+                ).update(grace_days=g)
+                # Only count grace_days updates if due_date wasn't already counted
+                if "due_date" not in body:
+                    cascade_count = updated
+            except Exception as e:
+                # If bulk update fails, try to record error for affected bills
+                subsequent = Receivable.objects.filter(
+                    contract=contract, void=False, seq__gt=b.seq, received=0
+                )
+                for r in subsequent:
+                    cascade_errors.append({"seq": r.seq, "bill_no": r.bill_no, "error": str(e)})
+
     if not after:
         raise Invalid("没有要修改的字段（应付日 / 金额 / 宽限天数）")
+
     b.save()
-    return {"before": before, "after": after}
+    return {
+        "before": before,
+        "after": after,
+        "scope": scope,
+        "cascade_count": cascade_count,
+        "cascade_errors": cascade_errors,
+    }
+
+
+def retry_cascade_edit(b: Receivable, failed_bills: list[dict]) -> dict:
+    """重试级联更新失败的期次。"""
+    contract = b.contract
+    scope = "subsequent"
+    cascade_count = 0
+    still_failed = []
+
+    # Get payment cycle
+    try:
+        _, cycle = parse_pay_terms(contract.pay_terms or "押一付一")
+    except ValueError:
+        cycle = 1
+
+    # Build seq to bill mapping for quick lookup
+    failed_seqs = {f["seq"] for f in failed_bills}
+
+    # Get current bill's due_date as base
+    cur = b.due_date
+
+    # Process only the failed bills in order
+    subsequent = Receivable.objects.filter(
+        contract=contract, void=False, seq__in=failed_seqs
+    ).order_by("seq")
+
+    for r in subsequent:
+        if r.received > 0:
+            continue
+        try:
+            cur = add_months(cur, cycle)
+            r.due_date = cur
+            r.save(update_fields=["due_date"])
+            cascade_count += 1
+        except Exception as e:
+            still_failed.append({"seq": r.seq, "bill_no": r.bill_no, "error": str(e)})
+
+    return {
+        "scope": scope,
+        "cascade_count": cascade_count,
+        "cascade_errors": still_failed,
+        "retry_count": len(failed_bills) - len(still_failed),
+    }

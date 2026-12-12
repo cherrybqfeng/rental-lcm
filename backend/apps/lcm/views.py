@@ -19,7 +19,7 @@ from domain.plan_engine import generate_plan, plan_total
 from domain.rent_engine import Concession, calc_quote
 
 from . import changes as chg
-from .models import (AgencyFeeRule, Agent, Change, Commission, Contract, ContractUnit, Document, Exit, Receipt,
+from .models import (AgencyFeeRule, Agent, Change, Commission, Contract, ContractUnit, Document, Exit, PayTermsDict, Receipt,
                      Receivable, Reminder, ReminderRule, Tenant, TenantContact, Unit)
 from .services import (contract_detail, contract_item, d, get_contract, idempotent, n, next_no, paginate,
                        receivable_item)
@@ -65,35 +65,38 @@ class ContractsView(APIView):
     @transaction.atomic
     def post(self, request):
         b = request.data
+        is_draft = b.get("is_draft", False)
         tenant = Tenant.objects.filter(tenant_id=b.get("tenant_id")).first()
         if not tenant:
             raise Invalid("客户不存在")
         if tenant.blacklist_flag:
             raise Conflict("黑名单客户不得新建合同")
-        if tenant.kyc_status in ("未查", "拒绝"):
+        if tenant.kyc_status in ("未查", "拒绝") and not is_draft:
             raise Conflict("客户准入未通过，不得新建合同")
         units_in = b.get("units") or []
-        if not units_in:
+        if not units_in and not is_draft:
             raise Invalid("至少选择一个房号")
+        # Draft mode: skip strict date validation
         rent_start, end = _date(b.get("rent_start"), "rent_start"), _date(b.get("end_date"), "end_date")
         sign = _date(b.get("sign_date"), "sign_date")
-        if not (rent_start and end and sign):
+        if not (rent_start and end and sign) and not is_draft:
             raise Invalid("rent_start / end_date / sign_date 必填")
         free_end = _date(b.get("free_end"), "free_end")
         free_start = _date(b.get("free_start"), "free_start")
         # 日期链校验：签约≤生效≤交付；起租日=免租结束次日；到期日>起租日
         eff, deliv = _date(b.get("effective_date"), "effective_date"), _date(b.get("delivery_date"), "delivery_date")
-        errs = []
-        if eff and sign > eff:
-            errs.append({"field": "effective_date", "reason": "签约日须不晚于生效日"})
-        if eff and deliv and eff > deliv:
-            errs.append({"field": "delivery_date", "reason": "生效日须不晚于交付日"})
-        if free_end and rent_start != free_end + timedelta(days=1):
-            errs.append({"field": "rent_start", "reason": "起租日须 = 免租结束次日"})
-        if end <= rent_start:
-            errs.append({"field": "end_date", "reason": "到期日须晚于起租日"})
-        if errs:
-            raise Invalid("日期链校验未通过", errs)
+        if not is_draft:
+            errs = []
+            if eff and sign > eff:
+                errs.append({"field": "effective_date", "reason": "签约日须不晚于生效日"})
+            if eff and deliv and eff > deliv:
+                errs.append({"field": "delivery_date", "reason": "生效日须不晚于交付日"})
+            if free_end and rent_start != free_end + timedelta(days=1):
+                errs.append({"field": "rent_start", "reason": "起租日须 = 免租结束次日"})
+            if end <= rent_start:
+                errs.append({"field": "end_date", "reason": "到期日须晚于起租日"})
+            if errs:
+                raise Invalid("日期链校验未通过", errs)
         # 房号：无在租冲突
         unit_rows, area = [], D(0)
         for u in units_in:
@@ -111,7 +114,10 @@ class ContractsView(APIView):
             price = D(str(b["monthly_rent"])) * 12 / 365 / area
         esc = D(str(b.get("escalation_rate") or 0))
         concessions = b.get("rent_concessions") or []
-        quote = calc_quote(area, price, rent_start, end, esc, concessions=_concessions(concessions))
+        if is_draft:
+            quote = {"monthly_rent": D(str(b.get("monthly_rent", 0))), "ner": D(0), "concession_rate": D(0), "warn": None, "yearly": []}
+        else:
+            quote = calc_quote(area, price, rent_start, end, esc, concessions=_concessions(concessions))
         deposit_months = D(str(b.get("deposit_months", 3)))
         if not 0 <= deposit_months <= 6:
             raise Invalid("deposit_months 范围 0–6")
@@ -496,6 +502,127 @@ class UnitSplitView(APIView):
             kids.append(k.unit_id)
         audit(request, "修改", "unit", unit_id, before_after={"split_into": kids})
         return Response({"parent": unit_id, "children": kids}, status=201)
+
+
+class UnitDetailView(APIView):
+    perm_map = {"GET": "unit.manage", "PUT": "unit.manage", "DELETE": "unit.delete"}
+
+    def get(self, request, unit_id):
+        u = Unit.objects.filter(unit_id=unit_id, is_deleted=False).first()
+        if not u:
+            raise ApiError("NOT_FOUND", "房源不存在", 404)
+        return Response({"unit_id": u.unit_id, "block": u.block, "room": u.room,
+                         "floor_num": u.floor_num, "rent_area": n(u.rent_area),
+                         "unit_status": u.unit_status, "split_of": u.split_of})
+
+    @transaction.atomic
+    def put(self, request, unit_id):
+        u = Unit.objects.select_for_update().filter(unit_id=unit_id, is_deleted=False).first()
+        if not u:
+            raise ApiError("NOT_FOUND", "房源不存在", 404)
+        if u.unit_status not in ("空置", "锁定", "整备中"):
+            raise Conflict("仅空置 / 锁定 / 整备中房源可编辑")
+        b = request.data
+        before = {"block": u.block, "room": u.room, "floor_num": u.floor_num,
+                  "rent_area": str(u.rent_area), "unit_status": u.unit_status}
+        u.block = b.get("block", u.block)
+        u.room = b.get("room", u.room)
+        u.floor_num = b.get("floor_num", u.floor_num)
+        u.rent_area = D(str(b.get("rent_area", u.rent_area)))
+        u.unit_status = b.get("unit_status", u.unit_status)
+        u.save(update_fields=["block", "room", "floor_num", "rent_area", "unit_status", "updated_at"])
+        after = {"block": u.block, "room": u.room, "floor_num": u.floor_num,
+                 "rent_area": str(u.rent_area), "unit_status": u.unit_status}
+        audit(request, "修改", "unit", unit_id, before_after={"before": before, "after": after})
+        return Response({"unit_id": u.unit_id, "block": u.block, "room": u.room,
+                         "floor_num": u.floor_num, "rent_area": n(u.rent_area),
+                         "unit_status": u.unit_status})
+
+    @transaction.atomic
+    def delete(self, request, unit_id):
+        u = Unit.objects.select_for_update().filter(unit_id=unit_id, is_deleted=False).first()
+        if not u:
+            raise ApiError("NOT_FOUND", "房源不存在", 404)
+        if u.unit_status in ("在租", "退租中"):
+            raise Conflict("在租 / 退租中房源不可删除")
+        u.is_deleted = True
+        u.save(update_fields=["is_deleted", "updated_at"])
+        audit(request, "删除", "unit", unit_id, before_after={"unit_status": u.unit_status})
+        return Response(status=204)
+
+
+class UnitAddView(APIView):
+    perm_map = {"POST": "unit.add"}
+
+    @transaction.atomic
+    def post(self, request):
+        b = request.data
+        required = ["unit_id", "block", "floor_num", "room", "rent_area"]
+        for f in required:
+            if not b.get(f):
+                raise Invalid(f"{f} 必填")
+        if Unit.objects.filter(unit_id=b["unit_id"], is_deleted=False).exists():
+            raise Conflict("房源编号已存在")
+        u = Unit.objects.create(
+            unit_id=b["unit_id"],
+            building="3号楼",
+            block=b["block"],
+            room=b["room"],
+            floor_num=b["floor_num"],
+            rent_area=D(str(b["rent_area"])),
+            unit_status=b.get("unit_status", "空置")
+        )
+        audit(request, "新建", "unit", u.unit_id)
+        return Response({"unit_id": u.unit_id, "block": u.block, "room": u.room,
+                         "floor_num": u.floor_num, "rent_area": n(u.rent_area),
+                         "unit_status": u.unit_status}, status=201)
+
+
+class UnitMergeView(APIView):
+    perm_map = {"POST": "unit.merge"}
+
+    @transaction.atomic
+    def post(self, request):
+        b = request.data
+        new_unit_id = b.get("new_unit_id")
+        new_rent_area = D(str(b.get("new_rent_area", 0)))
+        source_units = b.get("source_units") or []
+        if len(source_units) < 2:
+            raise Invalid("至少选择 2 间房源合并")
+        if Unit.objects.filter(unit_id=new_unit_id, is_deleted=False).exists():
+            raise Conflict("新房号已存在")
+        total_area = D(0)
+        for uid in source_units:
+            u = Unit.objects.select_for_update().filter(unit_id=uid, is_deleted=False).first()
+            if not u:
+                raise ApiError("NOT_FOUND", f"房源 {uid} 不存在", 404)
+            if u.unit_status != "空置":
+                raise Conflict(f"房源 {uid} 非空置，不能合并")
+            total_area += u.rent_area
+        if new_rent_area > 0 and new_rent_area != total_area:
+            pass  # 允许手动调整面积
+        else:
+            new_rent_area = total_area
+        # 取第一间作为基础
+        first = Unit.objects.filter(unit_id=source_units[0], is_deleted=False).first()
+        new_u = Unit.objects.create(
+            unit_id=new_unit_id,
+            building="3号楼",
+            block=first.block,
+            room=new_unit_id.rsplit("-", 1)[-1],
+            floor_num=first.floor_num,
+            rent_area=new_rent_area,
+            unit_status="空置"
+        )
+        # 标记源房源为已删除
+        for uid in source_units:
+            u = Unit.objects.filter(unit_id=uid, is_deleted=False).first()
+            if u:
+                u.is_deleted = True
+                u.save(update_fields=["is_deleted"])
+        audit(request, "新建", "unit", new_unit_id, before_after={"merged_from": source_units, "area": str(new_rent_area)})
+        return Response({"new_unit_id": new_unit_id, "rent_area": n(new_rent_area),
+                         "merged_from": source_units}, status=201)
 
 
 # ───────────────────────── 佣金 ─────────────────────────
@@ -1077,3 +1204,66 @@ class ApprovalsView(APIView):
         audit(request, "审批", "change", ch.no, note=b["action"], basis_ref=ch.doc_ref,
               before_after=ch.before_after if ch.status == "effective" else None)
         return Response({"no": ch.no, "status": ch.status, "summary": summary})
+
+
+# ───────────────────────── 字典 ─────────────────────────
+class PayTermsDictView(APIView):
+    """付款方式字典：仅系统管理员可维护。"""
+    perm_map = {"GET": "user.view", "POST": "admin.manage", "PUT": "admin.manage", "DELETE": "admin.manage"}
+
+    def get(self, request):
+        items = list(PayTermsDict.objects.all().order_by("sort_order", "code").values(
+            "id", "code", "deposit_months", "cycle_months", "description", "is_active", "sort_order"
+        ))
+        return Response({"items": items})
+
+    @transaction.atomic
+    def post(self, request):
+        b = request.data
+        code = str(b.get("code", "")).strip()
+        if not code:
+            raise Invalid("code 必填")
+        if PayTermsDict.objects.filter(code=code).exists():
+            raise Invalid("该付款方式已存在")
+        item = PayTermsDict.objects.create(
+            code=code,
+            deposit_months=int(b.get("deposit_months", 1)),
+            cycle_months=int(b.get("cycle_months", 1)),
+            description=str(b.get("description", "")).strip()[:100],
+            is_active=bool(b.get("is_active", True)),
+            sort_order=int(b.get("sort_order", 0)),
+        )
+        return Response({"id": item.id, "code": item.code}, status=201)
+
+    @transaction.atomic
+    def put(self, request):
+        b = request.data
+        pk = int(b.get("id"))
+        item = PayTermsDict.objects.filter(pk=pk).first()
+        if not item:
+            raise ApiError("NOT_FOUND", "字典项不存在", 404)
+        if "code" in b and str(b["code"]).strip() != item.code:
+            if PayTermsDict.objects.filter(code=str(b["code"]).strip()).exists():
+                raise Invalid("该付款方式已存在")
+            item.code = str(b["code"]).strip()
+        if "deposit_months" in b:
+            item.deposit_months = int(b["deposit_months"])
+        if "cycle_months" in b:
+            item.cycle_months = int(b["cycle_months"])
+        if "description" in b:
+            item.description = str(b["description"]).strip()[:100]
+        if "is_active" in b:
+            item.is_active = bool(b["is_active"])
+        if "sort_order" in b:
+            item.sort_order = int(b["sort_order"])
+        item.save()
+        return Response({"id": item.id, "code": item.code})
+
+    @transaction.atomic
+    def delete(self, request):
+        pk = int(request.data.get("id", 0))
+        item = PayTermsDict.objects.filter(pk=pk).first()
+        if not item:
+            raise ApiError("NOT_FOUND", "字典项不存在", 404)
+        item.delete()
+        return Response(status=204)

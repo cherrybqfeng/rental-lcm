@@ -83,7 +83,11 @@ class User(AbstractBaseUser):
 
     def permissions_map(self):
         out = {}
-        for p in RolePermission.objects.filter(role__in=self.roles.all()):
+        # Include both roles (many-to-many) and main_role
+        roles_list = list(self.roles.all())
+        if self.main_role_id:
+            roles_list.append(self.main_role)
+        for p in RolePermission.objects.filter(role__in=roles_list):
             if LEVEL_RANK[p.level] > LEVEL_RANK.get(out.get(p.code, "none"), 0):
                 out[p.code] = p.level
         return out
