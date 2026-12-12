@@ -28,10 +28,11 @@ urlpatterns = [
     path("tenants/<str:tid>", v.TenantDetailView.as_view()),
     path("units", v.UnitsView.as_view()),
     path("units/add", v.UnitAddView.as_view()),
-    path("units/<path:unit_id>", v.UnitDetailView.as_view()),
+    path("units/merge", v.UnitMergeView.as_view()),
+    # 具体子路径必须排在 <path:unit_id> 之前：path 转换器是贪婪的，否则 /status、/split 会被详情路由吞掉
     path("units/<path:unit_id>/split", v.UnitSplitView.as_view()),
     path("units/<path:unit_id>/status", v.UnitStatusView.as_view()),
-    path("units/merge", v.UnitMergeView.as_view()),
+    path("units/<path:unit_id>", v.UnitDetailView.as_view()),
     path("agents", v.AgentsView.as_view()),
     path("agents/agency-fee-rules", v.AgencyFeeRulesView.as_view()),
     path("commissions", v.CommissionsView.as_view()),

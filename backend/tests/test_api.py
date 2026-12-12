@@ -48,9 +48,12 @@ def test_healthz_is_public(client):
 
 
 # ── RBAC ──
-def test_matrix_has_16_perms_and_5_roles():
-    assert len(MATRIX) == 16 and len(ROLES) == 5
+def test_matrix_perms_and_5_roles():
+    # 22 项 = 基础 16 项 + 房源管理 unit.add/edit/delete/split/merge/manage（unit.view 原有）
+    assert len(MATRIX) == 22 and len(ROLES) == 5
     assert all(len(v[1]) == 5 for v in MATRIX.values())
+    for code in ("unit.view", "unit.add", "unit.edit", "unit.delete", "unit.split", "unit.merge", "unit.manage"):
+        assert code in MATRIX, f"缺少权限项 {code}"
 
 
 def test_zhaoshang_cannot_touch_finance_403_and_audited(client_for):
