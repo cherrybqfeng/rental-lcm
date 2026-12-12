@@ -163,7 +163,7 @@ echo "========================================"
 echo ""
 echo "  访问地址: http://127.0.0.1:8000"
 echo "  管理员账号: admin"
-echo "  管理员密码: admin123"
+echo "  管理员密码: CHANGE_ME_ADMIN_PASS"
 echo ""
 echo "  按 Ctrl+C 停止服务"
 echo "========================================"
@@ -172,7 +172,7 @@ echo ""
 # 设置环境变量并启动
 export DJANGO_SETTINGS_MODULE="config.settings.standalone"
 export ADMIN_USERNAME="admin"
-export ADMIN_INITIAL_PASSWORD="admin123"
+export ADMIN_INITIAL_PASSWORD="CHANGE_ME_ADMIN_PASS"
 
 # 延迟打开浏览器
 (sleep 3 && open "http://127.0.0.1:8000") &

@@ -1,0 +1,66 @@
+# NAS 局域网部署配置（无 Cloudflare Tunnel）
+# 用法：docker compose -f docker-compose.local.yml up -d
+name: rental-local
+
+services:
+  mysql:
+    image: mysql:8.4
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
+    environment:
+      MYSQL_DATABASE: rental_lcm
+      MYSQL_USER: rental
+      MYSQL_PASSWORD: CHANGE_ME_MYSQL_PASS
+      MYSQL_ROOT_PASSWORD: CHANGE_ME_ROOT_PASS
+    ports:
+      - "3306:3306"
+    volumes:
+      - /volume1/docker/rental-lcm/mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-pCHANGE_ME_ROOT_PASS"]
+      interval: 10s
+      retries: 10
+
+  mongo:
+    image: mongo:7
+    ports:
+      - "27017:27017"
+    volumes:
+      - /volume1/docker/rental-lcm/mongo:/data/db
+
+  backend:
+    build:
+      context: ../../backend
+      args: {REQS: prod}
+    command: ["python", "manage.py", "runserver", "0.0.0.0:8000"]
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.local
+      MYSQL_HOST: mysql
+      MYSQL_DB: rental_lcm
+      MYSQL_USER: rental
+      MYSQL_PASSWORD: CHANGE_ME_MYSQL_PASS
+      MONGO_URL: mongodb://mongo:27017
+      SESSION_TTL_HOURS: "12"
+      LOGIN_MAX_FAILS: "5"
+      LOGIN_LOCK_MINUTES: "15"
+    volumes:
+      - ../../backend:/app
+    ports:
+      - "8000:8000"
+    depends_on:
+      mysql: {condition: service_healthy}
+      mongo: {condition: service_started}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  web:
+    build:
+      context: ../../frontend
+    environment:
+      VITE_API_PROXY: http://backend:8000
+    ports:
+      - "80:80"
+    depends_on:
+      - backend

@@ -21,7 +21,7 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.standalone")
 # 首次运行创建管理员所需的凭据；允许外部环境变量覆盖。
 # 仅用于本地独立版，密码建议在首次登录后修改。
 os.environ.setdefault("ADMIN_USERNAME", "admin")
-os.environ.setdefault("ADMIN_INITIAL_PASSWORD", "admin123")
+os.environ.setdefault("ADMIN_INITIAL_PASSWORD", "CHANGE_ME_ADMIN_PASS")
 
 import django  # noqa: E402
 

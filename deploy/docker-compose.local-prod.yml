@@ -1,0 +1,128 @@
+# 本地生产环境部署（模拟生产，无 Cloudflare Tunnel）
+# 用法：docker-compose -f deploy/docker-compose.local-prod.yml up -d
+version: "3.8"
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  mysql:
+    <<: *restart
+    image: mysql:8.4
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--log-bin=mysql-bin", "--binlog-expire-logs-seconds=1209600"]
+    environment:
+      MYSQL_DATABASE: rental_lcm
+      MYSQL_USER: rental
+      MYSQL_PASSWORD: CHANGE_ME_MYSQL_PASS
+      MYSQL_ROOT_PASSWORD: CHANGE_ME_ROOT_PASS
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-pCHANGE_ME_ROOT_PASS"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  mongo:
+    <<: *restart
+    image: mongo:7
+    command: ["--auth"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: rental
+      MONGO_INITDB_ROOT_PASSWORD: CHANGE_ME_MYSQL_PASS
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "-u", "rental", "-p", "CHANGE_ME_MYSQL_PASS", "--eval", "db.adminCommand('ping').ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    <<: *restart
+    build:
+      context: ../backend
+      args: {REQS: prod}
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.prod
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-local-prod-secret-key-change-in-production}
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,web
+      MYSQL_HOST: mysql
+      MYSQL_DB: rental_lcm
+      MYSQL_USER: rental
+      MYSQL_PASSWORD: CHANGE_ME_MYSQL_PASS
+      MONGO_URL: mongodb://rental:CHANGE_ME_MYSQL_PASS@mongo:27017/?authSource=admin
+      SESSION_TTL_HOURS: "12"
+    ports:
+      - "8000:8000"
+    depends_on:
+      mysql: {condition: service_healthy}
+      mongo: {condition: service_healthy}
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  scheduler:
+    <<: *restart
+    build:
+      context: ../backend
+      args: {REQS: prod}
+    command: ["python", "manage.py", "run_reminder_scan", "--loop"]
+    environment:
+      TZ: Asia/Shanghai
+      DJANGO_SETTINGS_MODULE: config.settings.prod
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-local-prod-secret-key-change-in-production}
+      DJANGO_ALLOWED_HOSTS: localhost
+      MYSQL_HOST: mysql
+      MYSQL_DB: rental_lcm
+      MYSQL_USER: rental
+      MYSQL_PASSWORD: CHANGE_ME_MYSQL_PASS
+      MONGO_URL: mongodb://rental:CHANGE_ME_MYSQL_PASS@mongo:27017/?authSource=admin
+    depends_on: [backend]
+    networks: [app]
+
+  web:
+    <<: *restart
+    build:
+      context: ../frontend
+    environment:
+      VITE_API_PROXY: http://backend:8000
+    ports:
+      - "80:80"
+    depends_on: [backend]
+    networks: [app]
+
+  backup:
+    <<: *restart
+    build: ./backup
+    environment:
+      TZ: Asia/Shanghai
+      MYSQL_HOST: mysql
+      MYSQL_DB: rental_lcm
+      MYSQL_ROOT_PASSWORD: CHANGE_ME_ROOT_PASS
+      MONGO_URL: mongodb://rental:CHANGE_ME_MYSQL_PASS@mongo:27017/?authSource=admin
+      BACKUP_RETAIN: "100"
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}
+    volumes:
+      - backups:/backups
+    depends_on:
+      mysql: {condition: service_healthy}
+      mongo: {condition: service_healthy}
+    networks: [app]
+
+volumes:
+  mysql_data:
+  mongo_data:
+  backups:
+
+networks:
+  app:
