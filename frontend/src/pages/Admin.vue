@@ -167,6 +167,15 @@ async function addUser() {
   await reload()
   await openForm({ title: `账号 ${r.username} 已创建`, sub: '请当面或经安全渠道转交；仅此一次显示，首次登录须修改口令', submit: '我已记录', fields: [{ key: 'pw', label: '一次性口令', value: r.temp_password, full: true }] })
 }
+async function resetPassword(u: Any) {
+  const r = await formAction({ title: `重置账号口令 · ${u.username}`, sub: '生成新的一次性口令：旧会话立即失效，对方下次登录须改密；仅此处显示一次', submit: '确认重置', danger: true, fields: [
+    { key: 'reason', label: '原因', required: true, full: true, placeholder: '写入审计' }] },
+    (v) => api(`/admin/users/${u.user_id}/password`, { method: 'POST', body: { reason: v.reason } }))
+  if (!r) return
+  await reload()
+  await openForm({ title: `账号 ${r.username} 的口令已重置`, sub: '请当面或经安全渠道转交；仅此一次显示，首次登录须修改口令', submit: '我已记录', fields: [
+    { key: 'pw', label: '新临时口令', value: r.temp_password, full: true }] })
+}
 async function setStatus(u: Any, action: 'disable' | 'enable' | 'unlock', label: string) {
   const ok = await formAction({ title: `${label}账号 ${u.username}`, submit: `确认${label}`, danger: action === 'disable', fields: [{ key: 'reason', label: '原因', required: true, full: true, placeholder: '写入审计' }] },
     (v) => api(`/admin/users/${u.user_id}/status`, { method: 'POST', body: { action, reason: v.reason } }), `已${label}：${u.username}`)
@@ -219,8 +228,9 @@ async function setStatus(u: Any, action: 'disable' | 'enable' | 'unlock', label:
           <div class="card"><h3>账号档案</h3>
             <div class="dl" style="grid-template-columns:repeat(2,auto)">
               <span class="dt">工号</span><span class="dv">{{ dash(cur.emp_no) }}</span><span class="dt">姓名</span><span class="dv">{{ cur.name }}</span>
-              <span class="dt">登录账号</span><span class="dv mono">{{ cur.username }}</span><span class="dt">手机</span><span class="dv mono">{{ dash(cur.phone) }}</span>
-              <span class="dt">邮箱</span><span class="dv mono">{{ dash(cur.email) }}</span><span class="dt">部门 / 岗位</span><span class="dv">{{ dash(cur.dept) }} / {{ dash(cur.post) }}</span>
+              <span class="dt">登录账号</span><span class="dv mono">{{ cur.username }}</span><span class="dt">账号密码</span><span class="dv">••••••<a v-if="canUser" class="lnk" style="margin-left:8px;font-size:12px" @click="resetPassword(cur)">重置</a></span>
+              <span class="dt">手机</span><span class="dv mono">{{ dash(cur.phone) }}</span><span class="dt">邮箱</span><span class="dv mono">{{ dash(cur.email) }}</span>
+              <span class="dt">部门 / 岗位</span><span class="dv">{{ dash(cur.dept) }} / {{ dash(cur.post) }}</span>
               <span class="dt">有效期至</span><span class="dv">{{ dash(cur.valid_to) }}</span>
             </div></div>
           <div class="card"><h3>角色与登录安全</h3>

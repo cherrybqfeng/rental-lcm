@@ -442,3 +442,29 @@ def test_unit_add_status_split_merge_flow(client_for):
     assert r.data["rent_area"] == 200
     ids = [u["unit_id"] for u in admin.get(base).data]
     assert "3|A|102AB" in ids and "3|A|102A" not in ids and "3|A|102B" not in ids
+
+
+def test_admin_reset_password(client_for):
+    """系统管理「账号档案 · 重置密码」：仅系统管理员可用；新口令可登录且强制改密；旧会话失效；写审计。"""
+    admin = client_for("系统管理员", "adm_pw")
+    r = admin.post("/api/v1/admin/users", {"username": "pw_target", "name": "被重置", "role": "财务"}, format="json")
+    assert r.status_code == 201
+    uid, first = r.data["user_id"], r.data["temp_password"]
+
+    # 非系统管理员不能重置
+    assert client_for("财务", "fin_pw").post(f"/api/v1/admin/users/{uid}/password", {"reason": "x"}, format="json").status_code == 403
+
+    # 缺原因：表单层要求，接口允许空但应留痕；此处验证带原因的正常路径
+    r = admin.post(f"/api/v1/admin/users/{uid}/password", {"reason": "员工忘记密码"}, format="json")
+    assert r.status_code == 200 and r.data["temp_password"] and r.data["temp_password"] != first
+
+    # 新口令可登录，且要求首次改密
+    c = APIClient()
+    lr = c.post("/api/v1/auth/login", {"username": "pw_target", "password": r.data["temp_password"]}, format="json")
+    assert lr.status_code == 200 and lr.data["user"]["must_change_password"] is True
+    # 旧口令失效
+    assert APIClient().post("/api/v1/auth/login", {"username": "pw_target", "password": first}, format="json").status_code == 401
+
+    # 写审计
+    logs = admin.get("/api/v1/admin/audit-logs?page_size=20").data["items"]
+    assert any(x["action"] == "重置密码" and str(x["ref_id"]) == str(uid) for x in logs)

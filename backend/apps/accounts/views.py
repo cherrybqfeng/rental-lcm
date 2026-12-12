@@ -174,6 +174,30 @@ def user_status(request, user_id):
     return Response(user_dict(u, True))
 
 
+@api_view(["POST"])
+def user_reset_password(request, user_id):
+    """重置账号口令：仅「系统管理员」(user.manage=full) 可用。
+    生成新的一次性口令仅在本次响应返回，库里只存哈希；旧会话全部失效，下次登录强制改密。"""
+    if request.user.level("user.manage") != "full":
+        audit(request, "越权拒绝", "user", user_id, result="被拒")
+        raise ApiError("FORBIDDEN", "缺少权限 user.manage", 403)
+    try:
+        u = User.objects.get(pk=user_id)
+    except User.DoesNotExist:
+        raise ApiError("NOT_FOUND", "账号不存在", 404)
+    temp = secrets.token_urlsafe(9)
+    u.set_password(temp)
+    u.must_change_password = True
+    u.failed_count, u.locked_until = 0, None
+    if u.status == "锁定":
+        u.status = "启用"
+    u.save()
+    u.tokens.update(revoked=True)  # 旧会话立即失效
+    audit(request, "重置密码", "user", u.id, before_after={"username": u.username},
+          note=request.data.get("reason", ""))
+    return Response({"user_id": u.id, "username": u.username, "temp_password": temp}, status=200)
+
+
 class RolesView(APIView):
     perm_map = {"GET": "user.view"}
 
