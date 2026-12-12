@@ -42,14 +42,14 @@ const aging = computed(() => {
 
 async function exportXlsx() {
   const blob = await run(() => apiBlob(`/exports/ledger${year.value ? `?year=${year.value}` : ''}`))
-  if (blob instanceof Blob) downloadBlob(`收款台账-${year.value || '全部'}-${todayLocal()}.xlsx`, blob, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  if (blob instanceof Blob) downloadBlob(`应收台账-${year.value || '全部'}-${todayLocal()}.xlsx`, blob, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 }
 </script>
 
 <template>
   <div class="main">
     <div class="pagehead">
-      <div><h1>收款台账</h1><div class="sub">全户流水 · 应收 / 已收 / 未收三口径</div></div>
+      <div><h1>应收台账</h1><div class="sub">全户流水 · 应收 / 已收 / 未收三口径</div></div>
       <div class="acts">
         <button v-if="can('admin.manage', 'full')" class="btn btn-o" @click="router.push({ name: 'imports', query: { source: 'ledger' } })">导入收款记录</button>
         <button class="btn btn-o" @click="router.push({ name: 'recon' })">月度对账</button>
@@ -57,7 +57,7 @@ async function exportXlsx() {
         <button v-if="can('receivable.manage', 'full')" class="btn btn-p" @click="payFor = null">＋ 登记收款</button>
       </div>
     </div>
-    <div v-if="denied" class="denied">当前角色无权查看收款台账。</div>
+    <div v-if="denied" class="denied">当前角色无权查看应收台账。</div>
     <template v-else>
       <div class="kpis">
         <div class="kpi"><div class="k">应收合计</div><div class="v" style="color:var(--brand-dk)">{{ fmtMoney(sum('amount')) }}</div></div>

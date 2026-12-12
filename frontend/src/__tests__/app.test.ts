@@ -45,7 +45,7 @@ describe('登录守卫与外壳', () => {
   it('不存在 / 无页面权限也不白屏：各页自行处理 403', async () => {
     mockApi({ ...common, 'GET /auth/me': () => ME(['contract.view:read']), 'GET /receivables': () => new Response(JSON.stringify({ code: 'FORBIDDEN', message: '缺少权限' }), { status: 403 }) })
     const { w } = await mountApp('/ledger')
-    expect(w.find('.denied').text()).toContain('无权查看收款台账')
+    expect(w.find('.denied').text()).toContain('无权查看应收台账')
   })
 
   it('退出登录：确认后调接口、清令牌、回登录页', async () => {
@@ -195,7 +195,7 @@ describe('合同目录', () => {
   })
 })
 
-describe('收款台账与登记收款', () => {
+describe('应收台账与登记收款', () => {
   const bill = (no: string, due: string, out: number) => ({ bill_no: no, contract_id: 'C-1', tenant: '甲', cat: '房租', due_date: due, period_from: due, period_to: due, amount: 100, received: 100 - out, outstanding: out, bill_status: out > 0 ? 'overdue' : 'paid', overdue_days: out > 0 ? 9 : 0 })
   it('汇总与账龄；按到期日先后分配；逐张核销带不同幂等键；超额被拦', async () => {
     const items = [bill('L', '2026-08-05', 100), bill('E', '2026-05-05', 100), bill('P', '2026-02-05', 0)]
