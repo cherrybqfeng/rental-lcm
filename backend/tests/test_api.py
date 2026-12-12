@@ -421,6 +421,15 @@ def test_unit_add_status_split_merge_flow(client_for):
     assert admin.patch(f"{base}/3|A|101/status", {"unit_status": "在租"}, format="json").status_code == 422
     assert admin.patch(f"{base}/3|A|101/status", {"unit_status": "空置"}, format="json").status_code == 200
 
+    # 编辑（曾因 update_fields 含不存在的 updated_at 而 500）
+    r = admin.put(f"{base}/3|A|101", {"block": "A", "room": "101", "floor_num": 1,
+                                      "rent_area": 110, "unit_status": "空置"}, format="json")
+    assert r.status_code == 200 and r.data["rent_area"] == 110
+
+    # 删除（空置可删，软删；同样曾因 updated_at 500）
+    assert admin.delete(f"{base}/3|A|101").status_code == 204
+    assert "3|A|101" not in [u["unit_id"] for u in admin.get(base).data]
+
     # 拆分：面积合计须等于母房间
     r = admin.post(f"{base}/3|A|102/split",
                    {"parts": [{"room": "102A", "rent_area": 80}, {"room": "102B", "rent_area": 120}]}, format="json")

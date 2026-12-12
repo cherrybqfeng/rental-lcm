@@ -530,7 +530,7 @@ class UnitDetailView(APIView):
         u.floor_num = b.get("floor_num", u.floor_num)
         u.rent_area = D(str(b.get("rent_area", u.rent_area)))
         u.unit_status = b.get("unit_status", u.unit_status)
-        u.save(update_fields=["block", "room", "floor_num", "rent_area", "unit_status", "updated_at"])
+        u.save(update_fields=["block", "room", "floor_num", "rent_area", "unit_status"])
         after = {"block": u.block, "room": u.room, "floor_num": u.floor_num,
                  "rent_area": str(u.rent_area), "unit_status": u.unit_status}
         audit(request, "修改", "unit", unit_id, before_after={"before": before, "after": after})
@@ -546,7 +546,7 @@ class UnitDetailView(APIView):
         if u.unit_status in ("在租", "退租中"):
             raise Conflict("在租 / 退租中房源不可删除")
         u.is_deleted = True
-        u.save(update_fields=["is_deleted", "updated_at"])
+        u.save(update_fields=["is_deleted"])
         audit(request, "删除", "unit", unit_id, before_after={"unit_status": u.unit_status})
         return Response(status=204)
 
