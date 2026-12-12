@@ -19,7 +19,7 @@ from domain.plan_engine import generate_plan, plan_total
 from domain.rent_engine import Concession, calc_quote
 
 from . import changes as chg
-from .models import (AgencyFeeRule, Agent, Change, Commission, Contract, ContractUnit, Document, Exit, PayTermsDict, Receipt,
+from .models import (AgencyFeeRule, Agent, Building, Change, Commission, Contract, ContractUnit, Document, Exit, PayTermsDict, Receipt,
                      Receivable, Reminder, ReminderRule, Tenant, TenantContact, Unit)
 from .services import (contract_detail, contract_item, d, get_contract, idempotent, n, next_no, paginate,
                        receivable_item)
@@ -551,6 +551,17 @@ class UnitDetailView(APIView):
         return Response(status=204)
 
 
+def _resolve_building(name="3号楼"):
+    """按名称取楼栋，不存在则创建（编号 B-NN 自增）。Unit.building 是外键，不能直接赋字符串。"""
+    bld = Building.objects.filter(building_name=name).first()
+    if bld:
+        return bld
+    seq = Building.objects.count() + 1
+    while Building.objects.filter(building_id=f"B-{seq:02d}").exists():
+        seq += 1
+    return Building.objects.create(building_id=f"B-{seq:02d}", building_name=name)
+
+
 class UnitAddView(APIView):
     perm_map = {"POST": "unit.add"}
 
@@ -565,7 +576,7 @@ class UnitAddView(APIView):
             raise Conflict("房源编号已存在")
         u = Unit.objects.create(
             unit_id=b["unit_id"],
-            building="3号楼",
+            building=_resolve_building(b.get("building_name") or "3号楼"),
             block=b["block"],
             room=b["room"],
             floor_num=b["floor_num"],
@@ -607,7 +618,7 @@ class UnitMergeView(APIView):
         first = Unit.objects.filter(unit_id=source_units[0], is_deleted=False).first()
         new_u = Unit.objects.create(
             unit_id=new_unit_id,
-            building="3号楼",
+            building=first.building,
             block=first.block,
             room=new_unit_id.rsplit("-", 1)[-1],
             floor_num=first.floor_num,

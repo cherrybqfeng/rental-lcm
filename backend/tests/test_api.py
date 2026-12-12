@@ -401,3 +401,35 @@ def test_receipt_reversal(client_for, seed_units):
     assert admin.post(f"/api/v1/receivables/{bill}/write-off", {"amount": 100}, format="json").status_code == 200
     # 无收款权限的角色
     assert client_for("招商", "inv_rev").post(f"/api/v1/receipts/{rid}/reverse", {"reason": "x"}, format="json").status_code == 403
+
+
+def test_unit_add_status_split_merge_flow(client_for):
+    """房源管理闭环：新增（楼栋外键自动解析）→ 状态切换 → 拆分 → 合并。
+
+    回归点：units/<path:unit_id> 曾排在 /status、/split、/merge 之前（贪婪匹配），
+    导致三个入口全部 405；UnitAddView 曾把楼栋外键赋成字符串导致 500。
+    """
+    admin = client_for("系统管理员", "adm_unit")
+    base = "/api/v1/units"
+    for room, area in (("101", 100), ("102", 200)):
+        r = admin.post(f"{base}/add", {"unit_id": f"3|A|{room}", "block": "A", "floor_num": 1,
+                                       "room": room, "rent_area": area}, format="json")
+        assert r.status_code == 201, r.data
+
+    # 状态切换：空置 ↔ 锁定 可改；在租 不可直接改
+    assert admin.patch(f"{base}/3|A|101/status", {"unit_status": "锁定"}, format="json").status_code == 200
+    assert admin.patch(f"{base}/3|A|101/status", {"unit_status": "在租"}, format="json").status_code == 422
+    assert admin.patch(f"{base}/3|A|101/status", {"unit_status": "空置"}, format="json").status_code == 200
+
+    # 拆分：面积合计须等于母房间
+    r = admin.post(f"{base}/3|A|102/split",
+                   {"parts": [{"room": "102A", "rent_area": 80}, {"room": "102B", "rent_area": 120}]}, format="json")
+    assert r.status_code == 201, r.data
+
+    # 合并：至少 2 间，源房源须为空置
+    r = admin.post(f"{base}/merge", {"new_unit_id": "3|A|102AB", "new_rent_area": 200,
+                                     "source_units": ["3|A|102A", "3|A|102B"]}, format="json")
+    assert r.status_code == 201, r.data
+    assert r.data["rent_area"] == 200
+    ids = [u["unit_id"] for u in admin.get(base).data]
+    assert "3|A|102AB" in ids and "3|A|102A" not in ids and "3|A|102B" not in ids
