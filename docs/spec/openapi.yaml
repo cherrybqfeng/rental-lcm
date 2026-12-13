@@ -319,7 +319,12 @@ paths:
     post:
       tags: [contracts]
       summary: 生成 / 重新生成收款计划
-      description: 按生效日～到期日、递增、免租、押付方式生成逐期应收；免租期必纳入计划，free_mode=zero 时免租期单独成期且金额为 0，free_mode=spread 时把免租折让按比例摊到各期。每条正额房租按合同税率快照额外生成一条科目为「税金」的应收（税率 > 0 时）；押金另生成一笔应收；合计 = 房租 + 税金 + 押金。
+      description: >-
+        按生效日～到期日（物业费按物业起止日）、递增与押付方式生成逐期应收。免租处理方式来自【基础数据 · 免租处理方式】字典（算法内置）：
+        front_zero=前 X 天/月对应期次金额为 0；back_zero=最后 X 天/月对应期次金额为 0；spread=把 X 天/月减免额平摊到各期。
+        X 由合同快照 rent_free_days / prop_free_days 提供（天），界面按日历月展示。租金与物业各自独立选择方式。
+        每条正额房租按合同税率快照额外生成一条科目为「税金」的应收（税率 > 0 时）；押金另生成一笔应收；合计 = 房租 + 物业费 + 税金 + 押金。
+        旧参数 free_mode=zero/spread 保留兼容；不传 rent_free_mode/prop_free_mode 时按合同快照方式生成。
       requestBody:
         required: false
         content:
@@ -329,7 +334,9 @@ paths:
               properties:
                 start_date: { type: string, format: date, description: 起付日期；缺省取合同生效日 }
                 cycle_months: { type: integer, enum: [1, 3, 12], description: 付款周期；缺省取合同付款方式 }
-                free_mode: { type: string, enum: [zero, spread], default: zero, description: 免租期处理方式：zero=金额为 0；spread=折后净额摊到各期 }
+                free_mode: { type: string, enum: [zero, spread], deprecated: true, description: 旧参数，保留兼容；zero=金额为 0；spread=折后净额摊到各期 }
+                rent_free_mode: { type: string, enum: [front_zero, back_zero, spread], description: 租金免租处理方式（字典编码）；缺省取合同快照 }
+                prop_free_mode: { type: string, enum: [front_zero, back_zero, spread], description: 物业免租处理方式（字典编码），与租金独立；缺省取合同快照 }
       responses:
         '200':
           description: 生成成功
@@ -884,6 +891,7 @@ paths:
         中介费 = 月租金 × 月数，月数 / 续约比例 / 首签判定间隔均取合同所属中介自己的规则；距上份合同结束超过该中介判定间隔需人工确认。
         招商服务费 = 单日签约租金 × 面积 × 天数（默认 45 天）。
         一单一费、独立出单；计提后进入「待确认」。
+        仅允许客户「获客渠道」绑定中介与合同「成交渠道」一致的非草稿合同；未绑定或不一致返回 422。
       requestBody:
         required: true
         content:
@@ -908,6 +916,11 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: 合同未关联获客中介，或成交渠道与客户获客渠道绑定不一致
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /commissions/{settle_no}/confirm:
     parameters:
@@ -927,7 +940,9 @@ paths:
       - { name: settle_no, in: path, required: true, schema: { type: string } }
     post:
       tags: [commissions]
-      summary: 佣金结算（登记已付，更新 paid / outstanding）
+      summary: 佣金结算（兼容旧接口；新界面请在应付台账核销）
+      description: 仍会写入核销流水，但前端已改为通过 /payables/{settle_no}/write-off 完成核销。
+      deprecated: true
       requestBody:
         required: true
         content:
@@ -968,6 +983,288 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Commission' }
+
+  /payables:
+    get:
+      tags: [payables]
+      summary: 应付台账（佣金计提单一单一账）
+      description: 佣金计提确认后进入本台账；应付 / 已核销 / 未核销均为不含税口径。计提日期新单取创建日，历史单回退到结算日或合同起租日。
+      parameters:
+        - { name: year, in: query, schema: { type: string }, description: 按计提日期年度筛选 }
+        - { name: month, in: query, schema: { type: string }, description: 按计提日期月份筛选 }
+        - { name: agent_id, in: query, schema: { type: string } }
+        - { name: fee_type, in: query, schema: { type: string, enum: [中介费, 招商服务费] } }
+        - { name: status, in: query, schema: { type: string, enum: [待确认, 待核销, 部分核销, 已核销, 作废, 冲回] } }
+        - { name: keyword, in: query, schema: { type: string }, description: 计提单 / 合同 / 客户 / 中介 }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 应付台账明细与合计
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Payable' }
+                  total: { type: integer }
+                  totals:
+                    type: object
+                    properties:
+                      payable: { type: number, description: 应付合计（不含税） }
+                      paid: { type: number, description: 已核销合计（不含税） }
+                      outstanding: { type: number, description: 未核销合计（不含税） }
+
+  /payables/{settle_no}/write-off:
+    parameters:
+      - { name: settle_no, in: path, required: true, schema: { type: string }, example: CS-2026-018 }
+    post:
+      tags: [payables]
+      summary: 应付台账核销（全额 / 部分，登记已付并追加不可变核销流水）
+      description: >-
+        仅「待结算 / 部分」状态的佣金计提单可核销；金额须大于 0 且不超过未付余额，冲回单不可核销。
+        mode=full 时金额须等于未核销余额（核销后状态「已核销」）；mode=partial 时金额须大于 0 且小于未核销余额（核销后仍为「部分核销」）。
+        mode 缺省时保持旧口径（仅校验不超额）。支持 Idempotency-Key。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: { type: number, exclusiveMinimum: 0, description: 本次核销金额（不含税） }
+                mode: { type: string, enum: [full, partial], nullable: true, description: 全额 / 部分核销模式；缺省不校验模式 }
+                paid_date: { type: string, format: date, description: 默认当天 }
+                voucher: { type: string, description: 付款凭证 / 流水号 }
+                remark: { type: string, description: 备注 }
+      responses:
+        '200':
+          description: 核销成功，返回更新后的应付单
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payable' }
+        '409':
+          description: 已结清 / 已作废等状态不允许核销
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: 金额非法、超过未付余额，或不符合所选全额 / 部分模式
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /payable-payments/{id}/reverse:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [payables]
+      summary: 应付核销红冲（只增不改，一笔只能冲一次）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, description: 红冲原因 }
+      responses:
+        '201':
+          description: 已追加等额负数核销流水
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Payable' }
+        '409':
+          description: 该笔核销已红冲或本身为红冲记录
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /free-modes:
+    get:
+      tags: [master-data]
+      summary: 免租处理方式字典（基础数据）
+      description: 三种内置算法（前段不付 / 后段不付 / 平摊）随迁移初始化；可维护名称 / 说明 / 排序 / 启停，算法编码不可改。
+      responses:
+        '200':
+          description: 字典列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        code: { type: string, enum: [front_zero, back_zero, spread] }
+                        label: { type: string }
+                        algorithm: { type: string, enum: [front_zero, back_zero, spread], description: 内置算法，不可通过接口修改 }
+                        description: { type: string }
+                        is_active: { type: boolean }
+                        sort_order: { type: integer }
+    put:
+      tags: [master-data]
+      summary: 编辑免租处理方式（维护文案 / 启停 / 排序）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: integer }
+                label: { type: string }
+                description: { type: string }
+                is_active: { type: boolean }
+                sort_order: { type: integer }
+                reason: { type: string, description: 变更原因，写入审计 }
+      responses:
+        '200':
+          description: 已保存（algorithm 保持内置值）
+          content:
+            application/json:
+              schema: { type: object }
+        '422':
+          description: 名称为空 / 排序越界
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /contract-templates/fields:
+    get:
+      tags: [master-data]
+      summary: 合同模板可用占位符白名单
+      description: 返回合同套打核心表及真实字段；只有 table.attribute 命中白名单的占位符才允许入库。
+      responses:
+        '200':
+          description: 表与字段清单
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        table: { type: string, example: contract }
+                        fields: { type: array, items: { type: string }, example: [contract_no, tenant_id] }
+
+  /contract-templates:
+    get:
+      tags: [master-data]
+      summary: 合同模板版本列表（基础数据）
+      parameters:
+        - { in: query, name: code, schema: { type: string }, description: 按模板编号过滤 }
+      responses:
+        '200':
+          description: 版本列表（同一编号多个版本，仅一个启用）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/ContractTemplate' } }
+                  total: { type: integer }
+    post:
+      tags: [master-data]
+      summary: 上传合同模板新版本（先校验再入库）
+      description: 仅支持 Word .docx（≤15MB）；正文占位符须为 {{table.attribute}} 或 ${table.attribute}，table/attribute 必须命中白名单，任一不合法即 422 且不写文档库、不写数据库。同一 code 的 version 自动递增；activate=true 时该编号下其他版本自动停用。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [code, name, file]
+              properties:
+                code: { type: string, example: fixed_lease_cn, description: 模板编号，跨版本共享 }
+                name: { type: string, example: 房屋租赁合同（标准版） }
+                file: { type: string, format: binary, description: .docx 文件 }
+                activate: { type: boolean, default: false }
+                remark: { type: string }
+      responses:
+        '201':
+          description: 上传成功，返回版本元数据与识别出的占位符
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ContractTemplate' }
+        '422':
+          description: 非 .docx / 文件损坏 / 无占位符 / 占位符格式或字段非法（details 逐条列出）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /contract-templates/{id}:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: integer } }
+    get:
+      tags: [master-data]
+      summary: 合同模板版本详情
+      responses:
+        '200': { description: 版本元数据, content: { application/json: { schema: { $ref: '#/components/schemas/ContractTemplate' } } } }
+    put:
+      tags: [master-data]
+      summary: 编辑模板版本元信息（名称 / 说明，编号与版本不可改）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                remark: { type: string }
+                reason: { type: string, description: 变更原因，写入审计 }
+      responses:
+        '200': { description: 已保存, content: { application/json: { schema: { $ref: '#/components/schemas/ContractTemplate' } } } }
+    delete:
+      tags: [master-data]
+      summary: 软删除模板版本（启用中的版本须先停用）
+      responses:
+        '204': { description: 已删除 }
+        '422': { description: 启用中的版本不可删除, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /contract-templates/{id}/activate:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: integer } }
+    post:
+      tags: [master-data]
+      summary: 启用 / 停用模板版本（同一编号仅一个启用）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [active]
+              properties:
+                active: { type: boolean }
+      responses:
+        '200': { description: 当前状态, content: { application/json: { schema: { $ref: '#/components/schemas/ContractTemplate' } } } }
+
+  /contract-templates/{id}/file:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: integer } }
+    get:
+      tags: [master-data]
+      summary: 下载模板 .docx 本体
+      responses:
+        '200':
+          description: Word 文件流
+          content:
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document:
+              schema: { type: string, format: binary }
 
   /exits:
     get:
@@ -1974,6 +2271,32 @@ components:
             request_id: req_8c31a4
 
   schemas:
+    ContractTemplate:
+      type: object
+      properties:
+        id: { type: integer }
+        code: { type: string, example: fixed_lease_cn }
+        name: { type: string, example: 房屋租赁合同（标准版） }
+        version: { type: integer, description: 同一编号下自动递增的版本号 }
+        version_count: { type: integer, description: 该编号下版本总数 }
+        file_name: { type: string, example: lease-v2.docx }
+        size: { type: integer, description: 字节 }
+        sha256: { type: string }
+        placeholders:
+          type: array
+          description: 上传时从 .docx 正文中识别出的占位符
+          items:
+            type: object
+            properties:
+              token: { type: string, example: contract.contract_no }
+              table: { type: string, example: contract }
+              attribute: { type: string, example: contract_no }
+        placeholder_count: { type: integer }
+        is_active: { type: boolean, description: 同一编号下仅一个版本为 true }
+        remark: { type: string }
+        upload_by: { type: string }
+        upload_at: { type: string, example: '2026-12-14 00:10' }
+
     Error:
       type: object
       required: [code, message]
@@ -2024,13 +2347,19 @@ components:
         tenant: { type: string, example: ××科技有限公司 }
         tenant_base: { type: string, example: ××科技 }
         unit_summary: { type: string, example: '3|A|1203' }
-        area: { type: number, example: 200.00 }
+        area: { type: number, example: 200.00, description: 计租面积（㎡），由所选房源 rent_area 汇总，不可手动修改 }
+        contract_area: { type: number, nullable: true, example: 198.00, description: 合同面积（㎡），手动录入，与计租面积相互独立 }
         monthly_rent: { type: number, example: 30416.67 }
         rent_start: { type: string, format: date, example: '2027-01-30' }
         end_date: { type: string, format: date, example: '2029-10-31' }
         lc: { type: string, example: leasing }
         concession_rate: { type: number, nullable: true, example: 0.131, description: 让利率；> 0.08 需复核 }
         ner: { type: number, nullable: true, example: 2.28, description: 净有效单价（元/㎡/天） }
+        agent_id: { type: string, nullable: true, example: A-023, description: 成交渠道，取自客户获客渠道绑定的中介 }
+        agent_name: { type: string, example: 德诚房地产代理 }
+        source_agent_id: { type: string, nullable: true, example: A-023, description: 客户获客渠道绑定的中介编号 }
+        source_agent_name: { type: string, example: 德诚房地产代理 }
+        commission_eligible: { type: boolean, description: 客户获客渠道绑定中介与合同成交渠道一致且合同非草稿时方可计提 }
         outstanding: { type: number, example: 392831.25 }
 
     Contract:
@@ -2040,7 +2369,7 @@ components:
           properties:
             tenant_id: { type: string, example: T-00183 }
             entity_id: { type: string, example: '91310115MA1K3XXXXX' }
-            agent_id: { type: string, nullable: true, example: A-023, description: 直客留空 }
+            agent_id: { type: string, nullable: true, example: A-023, description: 成交渠道；由客户获客渠道绑定的中介带入，直客留空 }
             sign_date: { type: string, format: date, example: '2026-10-20' }
             effective_date: { type: string, format: date, example: '2026-10-25' }
             delivery_date: { type: string, format: date, example: '2026-11-01' }
@@ -2059,11 +2388,13 @@ components:
             deposit_months: { type: integer, example: 2 }
             deposit_amount: { type: number, example: 60833.33 }
             pay_terms: { type: string, example: 押二付三 }
-            prop_unit_price: { type: number, example: 5.50, description: 物业单价（元/㎡·月，不含税） }
-            prop_area: { type: number, example: 200.00, description: 物业计算面积（㎡）；留空时同计租面积 }
-            prop_price_month: { type: number, example: 1100.00, description: 月物业费 = 物业单价 × 计算面积（不含税） }
-            prop_free_days: { type: integer, example: 0 }
-            rent_free_mode: { type: string, enum: [装修免租, 经营免租, 组合], example: 组合 }
+            prop_unit_price: { type: number, example: 8.00, description: 物业费（元/㎡·月，不含税） }
+            prop_area: { type: number, example: 200.00, description: 物业计算面积（㎡），默认取合同面积 }
+            prop_price_month: { type: number, example: 1100.00, description: 月物业费 = 物业费 × 计算面积（不含税） }
+            prop_free_days: { type: integer, example: 0, description: 物业免租天数 = 生效日 − 物业起算日（>0 生效），界面按日历月展示 }
+            rent_free_days: { type: integer, example: 0, description: 租金免租天数 = 第 4 步免租期起止闭区间天数，界面按日历月展示 }
+            prop_free_mode: { type: string, enum: [front_zero, back_zero, spread], description: 物业免租处理方式（字典编码） }
+            rent_free_mode: { type: string, enum: [front_zero, back_zero, spread], description: 租金免租处理方式（字典编码） }
             rent_free_clawback: { type: string, enum: [全额追回, 按比例, 不追回], example: 按比例 }
             escalation_base: { type: string, enum: [首年租金, 上一年度租金], example: 上一年度租金 }
             amount_basis: { type: string, enum: [不含税], example: 不含税, description: 金额口径固定为不含税 }
@@ -2091,20 +2422,23 @@ components:
 
     ContractCreate:
       type: object
-      required: [tenant_id, units, rent_start, end_date, monthly_rent, pay_terms, deposit_months, sign_date]
+      required: [tenant_id, units, rent_start, end_date, monthly_rent, pay_terms, deposit_months, sign_date, prop_start_date]
       properties:
         tenant_id: { type: string, example: T-00183 }
         entity_id: { type: integer, nullable: true, example: 1, description: 基础数据中的合作主体 ID }
         account_id: { type: integer, nullable: true, example: 1, description: 基础数据中的收款账号 ID，须属于该合作主体 }
         tax_rate_id: { type: integer, nullable: true, example: 1, description: 基础数据中的适用税率 ID；留空时取合作主体默认税率 }
         need_invoice: { type: boolean, default: true, description: 是否开票，默认 true；不开票时适用税率固定 0% 且不生成税金账单；不改变不含税金额口径 }
-        agent_id: { type: string, nullable: true }
+        agent_id: { type: string, nullable: true, description: 成交渠道；前端由客户 source_agent_id 带入，若与客户绑定中介不一致将被拒绝；直客留空 }
         units:
           type: array
           minItems: 1
           items: { $ref: '#/components/schemas/ContractUnitInput' }
+        contract_area: { type: number, nullable: true, example: 198.00, description: 合同面积（㎡），手动录入；计租面积由 units 的 rent_area 汇总 }
         sign_date: { type: string, format: date }
+        effective_date: { type: string, format: date, description: 租期生效日；实时测算与租金应收起点 }
         delivery_date: { type: string, format: date }
+        prop_start_date: { type: string, format: date, description: 物业期限起算日，必填；前端默认取生效日 }
         free_start: { type: string, format: date }
         free_end: { type: string, format: date, description: 必须满足 rent_start = free_end + 1 天 }
         rent_start: { type: string, format: date }
@@ -2115,8 +2449,8 @@ components:
         escalation_base: { type: string, enum: [首年租金, 上一年度租金] }
         pay_terms: { type: string, example: 押二付三 }
         deposit_months: { type: integer, minimum: 0, maximum: 6 }
-        prop_unit_price: { type: number, example: 5.50, description: 物业单价（元/㎡·月，不含税） }
-        prop_area: { type: number, example: 200.00, description: 物业计算面积（㎡）；留空按计租面积 }
+        prop_unit_price: { type: number, example: 8.00, description: 物业费（元/㎡·月，不含税）；新建合同预填 8 }
+        prop_area: { type: number, example: 200.00, description: 物业计算面积（㎡）；新建合同默认取合同面积，可手改 }
         prop_price_month: { type: number, description: 月物业费（不含税），由单价 × 面积派生 }
         quarterly_rent: { type: number, example: 91250.01, description: 季度租金（元/季，不含税） }
         rent_concessions:
@@ -2137,6 +2471,7 @@ components:
       type: object
       description: 仅 draft / pending_sign 状态可改；其余状态请走变更单（/contracts/{id}/changes 由 change 表承载）。
       properties:
+        contract_area: { type: number, nullable: true, example: 198.00, description: 合同面积（㎡），手动录入；计租面积由房源带入，不在此修改 }
         monthly_rent: { type: number }
         escalation: { type: string }
         pay_terms: { type: string }
@@ -2198,9 +2533,9 @@ components:
         end_date: { type: string, format: date, example: '2030-01-31' }
         escalation: { type: string, example: 第2年起+5% }
         escalation_base: { type: string, enum: [首年租金, 上一年度租金], default: 上一年度租金 }
-        prop_unit_price: { type: number, example: 5.50, description: 物业单价（元/㎡·月，不含税） }
-        prop_area: { type: number, example: 500.00, description: 物业计算面积（㎡）；留空按 area }
-        prop_start_date: { type: string, format: date, description: 物业起算日；缺省取租期生效日，生效日为空则留空 }
+        prop_unit_price: { type: number, example: 8.00, description: 物业费（元/㎡·月，不含税） }
+        prop_area: { type: number, example: 500.00, description: 物业计算面积（㎡），默认取合同面积 }
+        prop_start_date: { type: string, format: date, description: 物业期限起算日，必填；前端默认取生效日 }
         prop_end_date: { type: string, format: date, description: 物业到期日 }
         free_start: { type: string, format: date, description: 免租期起；填写后按日期逐日折让，优先于「免租 N 个月」标签 }
         free_end: { type: string, format: date, description: 免租期止 }
@@ -2226,7 +2561,7 @@ components:
         rent_concession: { type: number, example: 76250.00, description: 租金折让，含免租期逐日折让（不含税） }
         free_rent_amount: { type: number, example: 76250.00, description: 免租期折让金额（不含税） }
         free_rent_days: { type: integer, example: 61 }
-        prop_monthly: { type: number, example: 2750.00, description: 月物业费 = 物业单价 × 计算面积（不含税） }
+        prop_monthly: { type: number, example: 2750.00, description: 月物业费 = 物业费 × 计算面积（不含税） }
         prop_receivable: { type: number, example: 100375.00, description: 物业期间应收物业费（不含税） }
         prop_concession: { type: number, example: 5591.67, description: 物业减免金额（不含税） }
         prop_days: { type: integer, example: 1095 }
@@ -2289,7 +2624,9 @@ components:
         credit_level: { type: string, enum: [A, B, C] }
         kyc_status: { type: string, enum: [未查, 通过, 有条件通过, 拒绝] }
         blacklist_flag: { type: boolean }
-        source_channel: { type: string }
+        source_channel: { type: string, example: 中介 }
+        source_agent_id: { type: string, nullable: true, example: A-023, description: 获客渠道为中介时绑定的具体中介编号 }
+        source_agent_name: { type: string, example: 德诚房地产代理 }
         first_sign_date: { type: string, format: date, nullable: true }
         contracts_count: { type: integer, example: 3 }
         totals:
@@ -2302,6 +2639,7 @@ components:
     TenantInput:
       type: object
       required: [name, tenant_type]
+      description: 获客渠道为「中介」时须提供 source_agent_id；该绑定决定后续合同成交渠道与佣金可计提性。
       properties:
         name: { type: string }
         tenant_type: { type: string, enum: [公司, 个人] }
@@ -2315,7 +2653,8 @@ components:
         industry: { type: string }
         credit_level: { type: string, enum: [A, B, C] }
         kyc_status: { type: string, enum: [未查, 通过, 有条件通过, 拒绝] }
-        source_channel: { type: string }
+        source_channel: { type: string, example: 中介 }
+        source_agent_id: { type: string, nullable: true, description: 获客渠道为中介时必填；非中介渠道禁止绑定 }
 
     TenantContact:
       type: object
@@ -2425,6 +2764,27 @@ components:
         status: { type: string, enum: [待结算, 部分, 结清, 作废] }
         first_sign: { type: boolean, example: true, description: 首签判定结果 }
         reverse_ref: { type: string, nullable: true, description: 冲回来源退租单 }
+
+    Payable:
+      type: object
+      description: 应付台账行；与佣金计提单一一对应，核销流水只增不改。
+      properties:
+        settle_no: { type: string, example: CS-2026-018 }
+        bill_no: { type: string, description: 与计提单号一致 }
+        agent_id: { type: string, nullable: true }
+        agent_name: { type: string, example: 德诚代理 }
+        contract_id: { type: string }
+        tenant: { type: string }
+        fee_type: { type: string, enum: [中介费, 招商服务费] }
+        accrual_date: { type: string, format: date, nullable: true }
+        settle_date: { type: string, format: date, nullable: true }
+        voucher: { type: string }
+        amount: { type: number, description: 应付金额（不含税） }
+        paid: { type: number, description: 已核销（不含税） }
+        outstanding: { type: number, description: 未核销（不含税） }
+        status: { type: string, description: 佣金单内部状态 }
+        payable_status: { type: string, enum: [待确认, 待核销, 部分核销, 已核销, 作废, 冲回] }
+        reverse_ref: { type: string, nullable: true }
 
     ExitCreate:
       type: object

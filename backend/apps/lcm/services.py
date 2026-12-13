@@ -77,8 +77,16 @@ def contract_item(c: Contract):
     return {
         "contract_id": c.id, "contract_no": c.contract_no, "tenant": c.tenant.name, "tenant_base": c.tenant.tenant_base or c.tenant.name,
         "unit_summary": "、".join(u.unit.unit_id for u in units[:3]), "area": n(c.area),
+        "contract_area": n(c.contract_area),
         "monthly_rent": n(c.monthly_rent), "rent_start": d(c.rent_start), "end_date": d(c.end_date),
         "lc": c.lc, "concession_rate": n(c.concession_rate), "ner": n(c.ner),
+        "agent_id": c.agent.agent_id if c.agent_id else None,
+        "agent_name": c.agent.agent if c.agent_id else "",
+        "source_agent_id": c.tenant.source_agent.agent_id if c.tenant.source_agent_id else None,
+        "source_agent_name": c.tenant.source_agent.agent if c.tenant.source_agent_id else "",
+        # 可计提：客户获客渠道绑定中介与合同成交渠道一致，且合同非草稿
+        "commission_eligible": bool(c.agent_id and c.tenant.source_agent_id
+                                    and c.agent_id == c.tenant.source_agent_id and c.lc != "draft"),
         "outstanding": n(sum((r.amount - r.received for r in c.receivables.filter(void=False)), 0)),
     }
 
@@ -86,7 +94,8 @@ def contract_item(c: Contract):
 def contract_detail(c: Contract):
     base = contract_item(c)
     base.update({
-        "tenant_id": c.tenant.tenant_id, "agent_id": c.agent.agent_id if c.agent else None,
+        "tenant_id": c.tenant.tenant_id, "source_channel": c.tenant.source_channel,
+        "agent_id": c.agent.agent_id if c.agent else None,
         "agent_name": c.agent.agent if c.agent else "",
         "sign_date": d(c.sign_date), "effective_date": d(c.effective_date), "delivery_date": d(c.delivery_date),
         "acceptance_date": d(c.acceptance_date), "fit_out_from": d(c.fit_out_from), "fit_out_to": d(c.fit_out_to),
@@ -99,6 +108,7 @@ def contract_detail(c: Contract):
         "escalation": n(c.escalation_rate), "escalation_base": c.escalation_base,
         "deposit_months": n(c.deposit_months), "deposit_amount": n(c.deposit_amount), "pay_terms": c.pay_terms,
         "rent_free_mode": c.rent_free_mode, "rent_free_clawback": c.rent_free_clawback,
+        "rent_free_days": c.rent_free_days, "prop_free_days": c.prop_free_days, "prop_free_mode": c.prop_free_mode,
         "amount_basis": "不含税", "tax_point": n(c.tax_point), "account_no": mask_account(c.account_tail),
         "entity_id": c.entity_id, "entity_name": c.entity_name or (c.entity.legal_entity if c.entity_id else ""),
         "entity_credit_code": c.entity.credit_code if c.entity_id else "",

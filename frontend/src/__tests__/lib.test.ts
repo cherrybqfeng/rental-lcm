@@ -1,8 +1,8 @@
 // 纯函数：表单校验 / 收款分配 / 向导 / 矩阵 / 格式化 / CSV
 import { describe, it, expect } from 'vitest'
 import { isDate, validateValues, type FormSpec } from '../lib/forms'
-import { allocate, parseAmount, validatePay, type PayBill } from '../lib/payments'
-import { buildPayload, CONCESSION_OPTIONS, listPrice, nextDay, propertyArea, propertyMonthly, totalArea, validateWizard, type WizardState } from '../lib/wizard'
+import { allocate, parseAmount, validatePay, validateWriteOff, type PayBill } from '../lib/payments'
+import { buildPayload, CONCESSION_OPTIONS, freeSpanLabel, listPrice, nextDay, propFreeDays, propertyArea, propertyMonthly, rentFreeDays, totalArea, validateForQuote, validateWizard, type WizardState } from '../lib/wizard'
 import { buildGrid, cellClass, colKey, floorLabel } from '../lib/matrix'
 import { billStatus, dash, fmtMoney, fmtPct, lcLabel, NEXT_LC, settlementText, todayLocal } from '../lib/format'
 import { csvCell, toCsv } from '../lib/csv'
@@ -56,16 +56,26 @@ describe('收款分配', () => {
     expect(validatePay(100.01, [bill()])).toContain('超过所选账单未收合计')
     expect(validatePay(100, [bill()])).toBeNull()
   })
+  it('全额 / 部分核销分别校验合计边界', () => {
+    const bills = [bill({ bill_no: 'E', outstanding: 100 }), bill({ bill_no: 'L', due_date: '2026-08-01', outstanding: 80 })]
+    expect(validateWriteOff(180, bills, 'full')).toBeNull()
+    expect(validateWriteOff(179.99, bills, 'full')).toContain('全额核销金额须等于')
+    expect(validateWriteOff(181, bills, 'full')).toContain('超过')
+    expect(validateWriteOff(100, bills, 'partial')).toBeNull()
+    expect(validateWriteOff(180, bills, 'partial')).toContain('部分核销金额须小于')
+    expect(validateWriteOff(0, bills, 'partial')).toContain('请填写收款金额')
+  })
 })
 
 describe('新建合同向导', () => {
   const s = (o: Partial<WizardState> = {}): WizardState => ({
     billing: { entityId: 1, accountId: 2, taxRateId: null, needInvoice: false },
     tenant: { tenant_id: 'T-1', kyc_status: '通过' }, units: [{ unit_id: 'U1', rent_area: 100 }],
-    dates: { sign_date: '2026-10-20', effective_date: '2026-10-25', delivery_date: '2026-11-01', rent_start: '2027-02-01', end_date: '2030-01-31' },
-    quarterly: 30000, escalationPct: 5, escalationBase: '上一年度租金',
-    propertyUnitPrice: 0, propertyArea: null,
-    chips: [], freeMode: '', payTerms: '押三付三', depositMonths: 3, ...o,
+    dates: { sign_date: '2026-10-20', effective_date: '2026-10-25', delivery_date: '2026-11-01',
+      rent_start: '2027-02-01', end_date: '2030-01-31', prop_start_date: '2026-10-25' },
+    quarterly: 30000, contractArea: 165.5, escalationPct: 5, escalationBase: '上一年度租金',
+    propertyUnitPrice: 8, propertyArea: null,   // 物业费预填 8；计算面积预填 = 合同面积
+    chips: [], freeMode: '', propFreeMode: '', payTerms: '押三付三', depositMonths: 3, ...o,
   })
   it('起租日 = 免租期止次日；单价由季度租金折算', () => {
     expect(nextDay('2027-01-31')).toBe('2027-02-01')
@@ -74,16 +84,62 @@ describe('新建合同向导', () => {
     expect(listPrice(s())).toBeCloseTo((10000 * 12) / 365 / 100, 8)
     expect(listPrice(s({ units: [] }))).toBe(0)
   })
+  it('免租 X：租金由日期折算、物业 = 生效日 − 物业起算日，按日历月展示', () => {
+    const base = s({ dates: { ...s().dates, free_start: '2027-01-01', free_end: '2027-03-31',
+      effective_date: '2027-01-01', prop_start_date: '2026-10-01' } })
+    expect(rentFreeDays(base)).toBe(90)
+    expect(freeSpanLabel(90, '2027-01-01')).toBe('3 个月')
+    expect(freeSpanLabel(95, '2027-01-01')).toBe('3 个月 5 天')
+    expect(freeSpanLabel(20, '2027-01-01')).toBe('20 天')
+    // 物业 X = 生效日 − 物业起算日 = 92 天
+    expect(propFreeDays(base)).toBe(92)
+    // 物业起算日缺省 = 生效日 → X = 0
+    expect(propFreeDays(s())).toBe(0)
+    expect(buildPayload(base)).toMatchObject({ rent_free_mode: '', prop_free_mode: '' })
+    expect(buildPayload(s({ freeMode: 'back_zero', propFreeMode: 'spread' })))
+      .toMatchObject({ rent_free_mode: 'back_zero', prop_free_mode: 'spread' })
+  })
   it('校验：缺项 / 黑名单 / 准入未过 / 日期格式', () => {
     expect(validateWizard(s())).toEqual([])
+    // 交付日为非必填，留空也能通过校验
+    expect(validateWizard(s({ dates: { ...s().dates, delivery_date: '' } }))).toEqual([])
+    // 交付日完全不参与实时测算校验：即使格式非法，也只在提交前校验提示
+    const badDelivery = s({ dates: { ...s().dates, delivery_date: '2026/11/01' } })
+    expect(validateWizard(badDelivery)).toContain('交付日格式须为 YYYY-MM-DD')
+    expect(validateForQuote(badDelivery)).not.toContain('交付日格式须为 YYYY-MM-DD')
+    expect(validateForQuote(s())).toEqual([])
     expect(validateWizard(s({ billing: { ...s().billing, entityId: null } }))[0]).toBe('请选择合作主体')
     expect(validateWizard(s({ billing: { ...s().billing, accountId: null } }))[0]).toBe('请选择收款账号')
     expect(validateWizard(s({ tenant: null }))[0]).toBe('请选择客户')
     expect(validateWizard(s({ tenant: { blacklist_flag: true } }))[0]).toBe('黑名单客户不得新建合同')
     expect(validateWizard(s({ tenant: { kyc_status: '拒绝' } }))[0]).toContain('准入未通过')
+    expect(validateWizard(s({ tenant: { tenant_id: 'T-1', kyc_status: '通过', source_channel: '中介' } }))).toContain('客户获客渠道为中介但未绑定中介，请先到客户档案维护')
     expect(validateWizard(s({ units: [] }))).toContain('请选择房号')
     expect(validateWizard(s({ dates: { ...s().dates, end_date: '2030/1/31' } }))).toContain('到期日格式须为 YYYY-MM-DD')
+    expect(validateWizard(s({ dates: { ...s().dates, prop_start_date: '' } }))).toContain('请填写起算日')
     expect(validateWizard(s({ quarterly: 0 }))).toContain('请填写季度租金')
+    expect(validateWizard(s({ contractArea: -1 }))).toContain('合同面积须大于 0')
+  })
+  it('实时测算仅校验 8 项齐备条件，逐项提示且与交付日无关', () => {
+    expect(validateForQuote(s())).toEqual([])
+    const empty = s({ dates: { ...s().dates, effective_date: '', end_date: '', rent_start: '', prop_start_date: '', delivery_date: '2026/11/01' },
+      quarterly: 0, contractArea: null, propertyUnitPrice: 0, propertyArea: null })
+    expect(validateForQuote(empty)).toEqual([
+      '请填写生效日', '请填写到期日', '请填写起租日', '请填写起算日',
+      '请填写季度租金', '请填写合同面积', '请填写物业费', '请填写计算面积',
+    ])
+    const badDate = s({ dates: { ...s().dates, prop_start_date: '2026/10/25', delivery_date: '2026/11/01' } })
+    expect(validateForQuote(badDate)).toContain('起算日格式须为 YYYY-MM-DD')
+    expect(validateForQuote(badDate)).not.toContain('交付日格式须为 YYYY-MM-DD')
+    // 合作主体 / 客户 / 房号 / 签约日缺失不阻断测算
+    expect(validateForQuote(s({ billing: { entityId: null, accountId: null, taxRateId: null, needInvoice: true },
+      tenant: null, units: [], dates: { ...s().dates, sign_date: '' } }))).toEqual([])
+  })
+  it('合同面积手动录入并进入提交载荷；计租面积由房源汇总不随之变化', () => {
+    expect(buildPayload(s()).contract_area).toBe(165.5)
+    const p = buildPayload(s({ contractArea: 200 }))
+    expect(p.contract_area).toBe(200)
+    expect(totalArea(s({ contractArea: 200 }))).toBe(100)
   })
   it('提交载荷：季度租金 → 月租金；递增 % → 小数；优惠按选中项', () => {
     const p = buildPayload(s({ chips: ['0', '2'] }))
@@ -95,6 +151,9 @@ describe('新建合同向导', () => {
     expect(p.account_id).toBe(2)
     expect(p.tax_rate_id).toBeNull()
     expect(p.need_invoice).toBe(false)
+    // 成交渠道由客户获客渠道绑定的中介带入
+    expect(p.agent_id).toBeNull()
+    expect(buildPayload(s({ tenant: { tenant_id: 'T-1', kyc_status: '通过', source_channel: '中介', source_agent_id: 'A-1' } })).agent_id).toBe('A-1')
     // 不开票时不下发税率字典（后端固定 0%）
     expect(p.tax_rate_id).toBeNull()
     expect(buildPayload(s({ billing: { entityId: 3, accountId: 4, taxRateId: 5, needInvoice: true } }))).toMatchObject({
@@ -105,15 +164,16 @@ describe('新建合同向导', () => {
     expect(p.quarterly_rent).toBe(30000)
     expect(p.escalation_base).toBe('上一年度租金')
   })
-  it('物业计算面积留空取计租面积，物业单价 × 面积 = 月物业费；随载荷提交', () => {
-    expect(propertyArea(s())).toBe(100)
-    expect(propertyMonthly(s({ propertyUnitPrice: 5.5 }))).toBe(550)
+  it('物业费预填 8；计算面积预填 = 合同面积，手改后随载荷提交', () => {
+    expect(propertyArea(s())).toBe(165.5)
+    expect(propertyMonthly(s())).toBe(1324)
     expect(propertyArea(s({ propertyArea: 120 }))).toBe(120)
     expect(propertyMonthly(s({ propertyUnitPrice: 5.5, propertyArea: 120 }))).toBe(660)
     const p = buildPayload(s({ propertyUnitPrice: 5.5, propertyArea: 120 }))
     expect(p.prop_unit_price).toBe(5.5)
     expect(p.prop_area).toBe(120)
     expect(p.prop_price_month).toBe(660)
+    expect(propertyArea(s({ propertyArea: null, contractArea: null }))).toBeNull()
     expect(validateWizard(s({ propertyArea: -1 }))).toContain('物业计算面积须大于 0')
   })
   it('物业期间随提交载荷保存，到期日可留空由后端默认', () => {
@@ -158,6 +218,9 @@ describe('格式化', () => {
     expect(dash(0)).toBe('0')
     expect(lcLabel('leasing')).toEqual(['在租', 'b-ok'])
     expect(lcLabel('???')).toEqual(['???', 'b-gray'])
+    expect(billStatus({ bill_status: 'pending' })).toEqual(['待核销', 'b-info'])
+    expect(billStatus({ bill_status: 'partial' })).toEqual(['部分核销', 'b-warn'])
+    expect(billStatus({ bill_status: 'paid' })).toEqual(['已核销', 'b-ok'])
     expect(billStatus({ bill_status: 'overdue', overdue_days: 9 })).toEqual(['逾期 9 天', 'b-bad'])
   })
   it('合同可手动流转：退租 / 终止不在此列', () => {

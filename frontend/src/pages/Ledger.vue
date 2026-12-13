@@ -21,6 +21,11 @@ const entityName = ref('')
 const accountTail = ref('')
 const q = ref('')
 const payFor = ref<string | null | undefined>(undefined)
+const payMode = ref<'full' | 'partial'>('partial')
+function openPay(billNo: string | null, mode: 'full' | 'partial') {
+  payMode.value = mode
+  payFor.value = billNo
+}
 
 const { loading, denied, reload } = usePage(async () => { bills.value = (await api('/receivables?page_size=200')).items })
 
@@ -38,7 +43,7 @@ const sum = (k: 'amount' | 'received' | 'outstanding', list = shown.value) => li
 const pct = computed(() => (sum('amount') > 0 ? ((sum('outstanding') / sum('amount')) * 100).toFixed(1) : '0.0'))
 
 // KPI 卡片的筛选口径：把所有生效的筛选项拼成简短摘要，随筛选实时变化
-const STATUS_LABEL: Record<string, string> = { pending: '待收', partial: '部分核销', overdue: '逾期', paid: '已核销' }
+const STATUS_LABEL: Record<string, string> = { pending: '待核销', partial: '部分核销', overdue: '逾期', paid: '已核销' }
 const filterParts = computed(() => {
   const parts: string[] = []
   if (year.value) parts.push(`${year.value} 年`)
@@ -82,7 +87,7 @@ async function exportXlsx() {
         <button v-if="can('admin.manage', 'full')" class="btn btn-o" @click="router.push({ name: 'imports', query: { source: 'ledger' } })">导入收款记录</button>
         <button class="btn btn-o" @click="router.push({ name: 'recon' })">月度对账</button>
         <button class="btn btn-o" @click="exportXlsx">导出 Excel</button>
-        <button v-if="can('receivable.manage', 'full')" class="btn btn-p" @click="payFor = null">＋ 登记收款</button>
+        <button v-if="can('receivable.manage', 'full')" class="btn btn-p" @click="openPay(null, 'partial')">＋ 登记收款</button>
       </div>
     </div>
     <div v-if="denied" class="denied">当前角色无权查看应收台账。</div>
@@ -97,7 +102,7 @@ async function exportXlsx() {
         <select v-model="year" class="sel"><option value="">年度：全部</option><option v-for="y in years" :key="y" :value="y">年度：{{ y }}</option></select>
         <select v-model="month" class="sel"><option value="">月份：全年</option><option v-for="m in 12" :key="m" :value="String(m).padStart(2, '0')">月份：{{ String(m).padStart(2, '0') }} 月</option></select>
         <select v-model="cat" class="sel"><option value="">科目：全部</option><option v-for="c in cats" :key="c" :value="c">{{ c }}</option></select>
-        <select v-model="status" class="sel"><option value="">状态：全部</option><option value="pending">待收</option><option value="partial">部分核销</option><option value="overdue">逾期</option><option value="paid">已核销</option></select>
+        <select v-model="status" class="sel"><option value="">状态：全部</option><option value="pending">待核销</option><option value="partial">部分核销</option><option value="overdue">逾期</option><option value="paid">已核销</option></select>
         <select v-model="entityName" class="sel"><option value="">主体：全部</option><option v-for="n in entityNames" :key="n" :value="n">{{ n }}</option></select>
         <select v-model="accountTail" class="sel"><option value="">收款账号：全部</option><option v-for="a in accountTails" :key="a" :value="a">{{ a }}</option></select>
         <input v-model="q" class="inp" style="width:190px" placeholder="搜索承租人 / 合同号 / 账单号 / 主体…" />
@@ -117,7 +122,12 @@ async function exportXlsx() {
               <td class="num">{{ fmtMoney(b.amount) }}</td><td class="num">{{ fmtMoney(b.received) }}</td>
               <td class="num" :style="b.bill_status === 'overdue' ? 'color:var(--bad);font-weight:700' : ''">{{ fmtMoney(b.outstanding) }}</td>
               <td><span class="badge" :class="billStatus(b)[1]">{{ billStatus(b)[0] }}</span></td>
-              <td class="op"><span v-if="b.outstanding > 0 && can('receivable.manage', 'full')" class="lnk" @click="payFor = b.bill_no">核销</span></td>
+              <td class="op">
+                <template v-if="b.outstanding > 0 && can('receivable.manage', 'full')">
+                  <span class="lnk" @click="openPay(b.bill_no, 'full')">全额核销</span>
+                  <span class="lnk" style="margin-left:8px" @click="openPay(b.bill_no, 'partial')">部分核销</span>
+                </template>
+              </td>
             </tr>
             <tr v-if="!pager.slice.value.length"><td colspan="13" class="empty">{{ loading ? '载入中…' : '没有符合条件的账单' }}</td></tr>
           </tbody>
@@ -137,7 +147,7 @@ async function exportXlsx() {
         </table>
       </div>
     </template>
-    <PayDialog v-if="payFor !== undefined" :bills="bills" :preselect="payFor ?? undefined" @close="payFor = undefined" @saved="reload" />
+    <PayDialog v-if="payFor !== undefined" :bills="bills" :preselect="payFor ?? undefined" :mode="payMode" @close="payFor = undefined" @saved="reload" />
   </div>
 </template>
 

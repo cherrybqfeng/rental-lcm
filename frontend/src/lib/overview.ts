@@ -53,7 +53,7 @@ const BILL_MIX: Record<string, [string, string]> = {
   paid: ['已核销', 'var(--ok)'],
   partial: ['部分核销', 'var(--warn)'],
   overdue: ['逾期', 'var(--bad)'],
-  pending: ['待收', 'var(--brand)'],
+  pending: ['待核销', 'var(--brand)'],
 }
 
 export function billColor(key: string): string {

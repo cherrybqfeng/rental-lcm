@@ -4,7 +4,7 @@ export type Any = Record<string, any>
 export interface Field {
   key: string
   label: string
-  type?: 'text' | 'date' | 'number' | 'select' | 'textarea' | 'multiselect'
+  type?: 'text' | 'date' | 'number' | 'select' | 'textarea' | 'multiselect' | 'file'
   required?: boolean
   value?: string
   /** 多选字段的默认选中项 */
@@ -18,6 +18,10 @@ export interface Field {
   hidden?: boolean
   /** 只读展示，不可编辑（值仍会随表单提交） */
   disabled?: boolean
+  /** 分组标题：同一 section 的字段连续排列时共用一个小标题 */
+  section?: string
+  /** 文件字段的 accept，如 .docx */
+  accept?: string
 }
 export interface RowsSpec {
   key: string
@@ -44,7 +48,16 @@ export const isDate = (s: string) => DATE_RE.test(s) && !Number.isNaN(Date.parse
 
 export function validateValues(spec: FormSpec, v: Any): string | null {
   for (const f of spec.fields) {
-    const s = String(v[f.key] ?? '').trim()
+    const raw = v[f.key]
+    if (f.type === 'file') {
+      if (f.required && !(raw instanceof File) && !raw?.name) return `请上传「${f.label}」`
+      if ((raw instanceof File || raw?.name) && f.accept) {
+        const ok = f.accept.split(',').some((a) => String(raw.name).toLowerCase().endsWith(a.trim().toLowerCase()))
+        if (!ok) return `「${f.label}」仅支持 ${f.accept} 格式`
+      }
+      continue
+    }
+    const s = String(raw ?? '').trim()
     if (f.required && !s) return `请填写「${f.label}」`
     if (!s) continue
     if (f.type === 'date' && !isDate(s)) return `「${f.label}」格式须为 YYYY-MM-DD`

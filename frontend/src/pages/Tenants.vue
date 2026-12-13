@@ -20,8 +20,13 @@ const onlyBlack = ref(false)
 const selected = ref<Any | null>(null)
 const detail = ref<Any | null>(null)
 const contracts = ref<Any[]>([])
+const agents = ref<Any[]>([])
 
-const { loading, denied, reload } = usePage(async () => { items.value = (await api('/tenants?page_size=200')).items })
+const { loading, denied, reload } = usePage(async () => {
+  const [t, a] = await Promise.all([api('/tenants?page_size=200'), api('/agents').catch(() => [])])
+  items.value = t.items
+  agents.value = a
+})
 
 const shown = computed(() => items.value.filter((t) => (!q.value || `${t.name}${t.contact}${t.tenant_id}${t.phone}`.includes(q.value)) && (!type.value || t.tenant_type === type.value)
   && (!level.value || t.credit_level === level.value) && (!onlyBlack.value || t.blacklist_flag)))
@@ -37,6 +42,15 @@ async function select(t: Any) {
 watch(items, () => { if (selected.value) { const n = items.value.find((x) => x.tenant_id === selected.value!.tenant_id); if (n) void select(n) } })
 
 const SOURCES = ['直客', '中介', '老客户推荐', '线上', '其他']
+const sourceAgentOptions = () => [
+  { value: '', label: '— 不绑定中介 —' },
+  ...agents.value.filter((a) => a.is_active !== false).map((a) => ({ value: a.agent_id, label: `${a.agent}（${a.agent_id}）` })),
+]
+function ensureSourceAgent(v: Any) {
+  if (v.source_channel === '中介' && !v.source_agent_id) throw new Error('获客渠道为「中介」时，请选择具体中介')
+  if (v.source_channel !== '中介') v.source_agent_id = ''
+  return v
+}
 async function create() {
   const ok = await formAction({ title: '新增客户', sub: '公司必填信用代码；个人必填证件号（脱敏存储）', submit: '创建客户', wide: true, fields: [
     { key: 'name', label: '客户名称', required: true, full: true, placeholder: '与营业执照 / 证件一致' },
@@ -44,21 +58,24 @@ async function create() {
     { key: 'industry', label: '所属行业' },
     { key: 'contact', label: '主要联系人' }, { key: 'phone', label: '联系电话', required: true },
     { key: 'email', label: '电子邮箱' }, { key: 'source_channel', label: '获客渠道', type: 'select', value: '直客', options: SOURCES.map((x) => ({ value: x, label: x })) },
+    { key: 'source_agent_id', label: '获客中介（渠道=中介时必选）', type: 'select', value: '', options: sourceAgentOptions(), full: true },
     { key: 'credit_code', label: '统一社会信用代码（公司必填）' }, { key: 'legal_rep', label: '法定代表人' },
     { key: 'id_type', label: '证件类型（个人）', type: 'select', value: '身份证', options: ['身份证', '护照', '港澳通行证', '台胞证', '其他'].map((x) => ({ value: x, label: x })) },
     { key: 'id_no', label: '证件号码（个人必填）' },
     { key: 'kyc_status', label: '准入结论', type: 'select', value: '未查', options: ['未查', '通过', '有条件通过', '拒绝'].map((x) => ({ value: x, label: x })) },
     { key: 'credit_level', label: '信用等级', type: 'select', value: 'B', options: ['A', 'B', 'C'].map((x) => ({ value: x, label: x })) }] },
-    (v) => api('/tenants', { method: 'POST', body: v }), '客户已创建')
+    (v) => api('/tenants', { method: 'POST', body: ensureSourceAgent(v) }), '客户已创建')
   if (ok) await reload()
 }
 async function edit(t: Any) {
   const ok = await formAction({ title: `编辑客户 ${t.name}`, submit: '保存', wide: true, fields: [
     { key: 'contact', label: '主要联系人', value: t.contact ?? '' }, { key: 'phone', label: '联系电话', value: t.phone ?? '' },
     { key: 'industry', label: '所属行业', value: t.industry ?? '' }, { key: 'legal_rep', label: '法定代表人', value: t.legal_rep ?? '' },
+    { key: 'source_channel', label: '获客渠道', type: 'select', value: t.source_channel ?? '直客', options: SOURCES.map((x) => ({ value: x, label: x })) },
+    { key: 'source_agent_id', label: '获客中介（渠道=中介时必选）', type: 'select', value: t.source_agent_id ?? '', options: sourceAgentOptions(), full: true },
     { key: 'kyc_status', label: '准入结论', type: 'select', value: t.kyc_status, options: ['未查', '通过', '有条件通过', '拒绝'].map((x) => ({ value: x, label: x })) },
     { key: 'credit_level', label: '信用等级', type: 'select', value: t.credit_level, options: ['A', 'B', 'C'].map((x) => ({ value: x, label: x })) }] },
-    (v) => api(`/tenants/${encodeURIComponent(t.tenant_id)}`, { method: 'PATCH', body: v }), '已保存')
+    (v) => api(`/tenants/${encodeURIComponent(t.tenant_id)}`, { method: 'PATCH', body: ensureSourceAgent(v) }), '已保存')
   if (ok) await reload()
 }
 async function toggleBlack(t: Any) {
@@ -121,7 +138,7 @@ function exportCsv() {
               <span class="dt">法定代表人</span><span class="dv">{{ dash(detail.legal_rep) }}</span><span></span>
               <span class="dt">行业</span><span class="dv">{{ dash(detail.industry) }}</span><span></span>
               <span class="dt">准入结论</span><span class="dv">{{ detail.kyc_status }}</span><span class="badge" :class="detail.blacklist_flag ? 'b-bad' : 'b-ok'">{{ detail.blacklist_flag ? '黑名单' : '正常' }}</span>
-              <span class="dt">获客渠道</span><span class="dv">{{ dash(detail.source_channel) }}</span><span></span>
+              <span class="dt">获客渠道</span><span class="dv">{{ dash(detail.source_channel) }}<span v-if="detail.source_agent_name" class="mono" style="color:#8a96ad;font-size:11px"> · {{ detail.source_agent_name }}（{{ detail.source_agent_id }}）</span></span><span></span>
               <span class="dt">首次签约日</span><span class="dv mono">{{ dash(detail.first_sign_date) }}</span><span></span>
             </div>
             <div v-if="canEdit" style="display:flex;gap:8px;margin-top:12px"><button class="btn btn-o btn-s" @click="edit(selected)">编辑</button><button class="btn btn-o btn-s" @click="toggleBlack(selected)">{{ selected.blacklist_flag ? '移出黑名单' : '加入黑名单' }}</button></div>

@@ -125,6 +125,21 @@ describe('合同详情 · 变更与计划编辑', () => {
       .toEqual({ type: '主体', after: { tenant_id: 'T-2' }, effective_at: undefined, doc_ref: 'XY-9', note: '' })
   })
 
+  it('收款计划：每行区分全额 / 部分核销入口，弹窗按入口预置模式', async () => {
+    mockApi(base(['contract.view:full', 'receivable.manage:full'], []))
+    const { w } = await mountApp('/contracts/C-1')
+    await tab(w, '收款计划'); await settle()
+    const links = w.findAll('tbody .op .lnk').map((l) => l.text())
+    expect(links).toEqual(['全额核销', '部分核销', '全额核销', '部分核销'])
+    await w.findAll('tbody .op .lnk').find((l) => l.text() === '全额核销')!.trigger('click'); await settle()
+    let modeBtns = w.findAll('.modal .btn-s').filter((b) => b.text() === '全额核销' || b.text() === '部分核销')
+    expect(modeBtns.find((b) => b.text() === '全额核销')!.classes()).toContain('btn-p')
+    await w.findAll('.modal .btn-o').find((b) => b.text() === '取消')!.trigger('click'); await settle()
+    await w.findAll('tbody .op .lnk').find((l) => l.text() === '部分核销')!.trigger('click'); await settle()
+    modeBtns = w.findAll('.modal .btn-s').filter((b) => b.text() === '全额核销' || b.text() === '部分核销')
+    expect(modeBtns.find((b) => b.text() === '部分核销')!.classes()).toContain('btn-p')
+  })
+
   it('收款计划：仅未核销期次有「编辑」；表单要求原因；保存调用逐期编辑接口并提示合计变化', async () => {
     const calls = mockApi({ ...base(['contract.view:full', 'plan.edit_unreconciled:full']),
       'PATCH /receivables/B1/edit': () => ({ amount: 80, plan_total: 180, plan_total_before: 200 }) })

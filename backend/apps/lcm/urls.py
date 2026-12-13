@@ -4,6 +4,7 @@ from . import views as v
 from . import views_changes as vc
 from . import views_import as vi
 from . import views_master as vm
+from . import views_templates as vt
 
 urlpatterns = [
     path("contracts", v.ContractsView.as_view()),
@@ -41,6 +42,9 @@ urlpatterns = [
     path("agents/<str:agent_id>", v.AgentDetailView.as_view()),
     path("commissions", v.CommissionsView.as_view()),
     path("commissions/<str:settle_no>/<str:action>", v.CommissionActionView.as_view()),
+    path("payables", v.PayablesView.as_view()),
+    path("payables/<str:settle_no>/write-off", v.PayableWriteOffView.as_view()),
+    path("payable-payments/<int:pk>/reverse", v.PayablePaymentReverseView.as_view()),
     path("exits", v.ExitsView.as_view()),
     path("exits/<str:no>", v.ExitDetailView.as_view()),
     path("exits/<str:no>/steps/<int:step>/complete", v.ExitStepView.as_view()),
@@ -64,6 +68,7 @@ urlpatterns = [
     path("reconciliations/<int:rid>/items/<int:idx>/confirm", vi.ReconciliationItemView.as_view()),
     path("reconciliations/<int:rid>/sign", vi.ReconciliationSignView.as_view()),
     path("pay-terms", v.PayTermsDictView.as_view()),
+    path("free-modes", v.FreeModesView.as_view()),
     path("contracts/<str:cid>/billing", vm.ContractBillingView.as_view()),
     # 基础数据：合作主体 / 收款账号 / 税率字典（只提供新增 / 编辑 / 停用，不提供删除）
     path("entities", vm.EntitiesView.as_view()),
@@ -72,6 +77,12 @@ urlpatterns = [
     path("bank-accounts/<int:pk>", vm.BankAccountDetailView.as_view()),
     path("tax-rates", vm.TaxRatesView.as_view()),
     path("tax-rates/<int:pk>", vm.TaxRateDetailView.as_view()),
+    # 基础数据：合同模板（上传校验 + 版本管理 + 启用唯一）
+    path("contract-templates/fields", vt.ContractTemplateFieldsView.as_view()),
+    path("contract-templates", vt.ContractTemplatesView.as_view()),
+    path("contract-templates/<int:pk>", vt.ContractTemplateDetailView.as_view()),
+    path("contract-templates/<int:pk>/activate", vt.ContractTemplateActivateView.as_view()),
+    path("contract-templates/<int:pk>/file", vt.ContractTemplateFileView.as_view()),
     path("mp/home", v.MpHomeView.as_view()),
     path("mp/contracts", v.MpContractsView.as_view()),
     path("mp/contracts/<str:cid>", v.MpContractDetailView.as_view()),

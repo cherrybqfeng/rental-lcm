@@ -128,6 +128,19 @@ describe('弹层', () => {
     await w.find('.btn-o').trigger('click')
     expect(await p2).toBeNull()
   })
+  it('字段按 section 分组显示小标题，值照常提交', async () => {
+    const w = host()
+    const p = openForm({ title: '规则', fields: [
+      { key: 'm', label: '首签月数', section: '中介费规则', value: '1.5' },
+      { key: 'r', label: '续约比例', section: '中介费规则', value: '50' },
+      { key: 'd', label: '首签天数', section: '招商服务费规则', value: '45' },
+    ] })
+    await settle()
+    expect(w.findAll('.f-sec').map((x) => x.text())).toEqual(['中介费规则', '招商服务费规则'])
+    expect(w.findAll('.f-grid').length).toBe(2)
+    await w.find('.btn-p').trigger('click')
+    expect(await p).toEqual({ m: '1.5', r: '50', d: '45' })
+  })
   it('formAction：服务端报错 → 弹层保持并显示原因、内容不丢；改正后成功关闭并提示', async () => {
     const w = host()
     let n = 0
@@ -203,7 +216,9 @@ describe('应收台账与登记收款', () => {
     const { w } = await mountApp('/ledger')
     const kpi = w.findAll('.kpi .v').map((e) => e.text())
     expect(kpi.slice(0, 3)).toEqual(['¥300.00', '¥100.00', '¥200.00'])
-    expect(w.findAll('.lnk').filter((l) => l.text() === '核销').length).toBe(2) // 已核销行无入口
+    const links = w.findAll('tbody .op .lnk').map((l) => l.text())
+    expect(links.filter((t) => t === '全额核销').length).toBe(2) // 已核销行无入口
+    expect(links.filter((t) => t === '部分核销').length).toBe(2)
     await w.findAll('.pagehead .btn').find((b) => b.text().includes('登记收款'))!.trigger('click')
     await settle()
     const boxes = w.findAll('.bill input[type=checkbox]')
@@ -220,7 +235,36 @@ describe('应收台账与登记收款', () => {
     expect(posts.map((c) => [c.path, c.body.amount])).toEqual([['/receivables/E/write-off', 100], ['/receivables/L/write-off', 50]])
     expect(posts[0].headers['Idempotency-Key']).toBeTruthy()
     expect(posts[0].headers['Idempotency-Key']).not.toBe(posts[1].headers['Idempotency-Key'])
-    expect(dialog.toast).toContain('已登记 ¥150.00')
+    expect(dialog.toast).toContain('已部分核销 ¥150.00')
+  })
+
+  it('行内入口区分全额核销与部分核销：全额锁定合计，部分金额须小于合计', async () => {
+    const items = [bill('L', '2026-08-05', 100), bill('P', '2026-02-05', 0)]
+    const calls = mockApi({ ...common, 'GET /receivables': () => ({ items, total: items.length, totals: {} }),
+      'POST /receivables/*': () => ({}) })
+
+    // 全额：金额自动带入未收合计且不可修改
+    let { w } = await mountApp('/ledger')
+    await w.findAll('tbody .op .lnk').find((l) => l.text() === '全额核销')!.trigger('click'); await settle()
+    const amountInput = () => w.findAll('.modal .f-grid input')[1]
+    expect((amountInput().element as HTMLInputElement).disabled).toBe(true)
+    expect((amountInput().element as HTMLInputElement).value).toBe('100.00')
+    expect(w.findAll('.modal .btn').find((b) => b.text() === '全额核销')!.classes()).toContain('btn-p')
+    await w.findAll('.modal .btn-p').find((b) => b.text() === '保存')!.trigger('click'); await settle()
+    expect(calls.find((c) => c.path === '/receivables/L/write-off')!.body.amount).toBe(100)
+    expect(dialog.toast).toContain('已全额核销')
+
+    // 部分：默认不预填金额，等于合计会被拦，小于合计才通过
+    document.body.innerHTML = ''
+    ;({ w } = await mountApp('/ledger'))
+    await w.findAll('tbody .op .lnk').find((l) => l.text() === '部分核销')!.trigger('click'); await settle()
+    await amountInput().setValue('100')
+    await w.findAll('.modal .btn-p').find((b) => b.text() === '保存')!.trigger('click'); await settle()
+    expect(dialog.toast).toContain('部分核销金额须小于')
+    await amountInput().setValue('40')
+    await w.findAll('.modal .btn-p').find((b) => b.text() === '保存')!.trigger('click'); await settle()
+    expect(calls.filter((c) => c.path === '/receivables/L/write-off').pop()!.body.amount).toBe(40)
+    expect(dialog.toast).toContain('已部分核销')
   })
 
   it('KPI 卡片标注筛选内容，并随筛选联动', async () => {
@@ -266,6 +310,10 @@ describe('退租管理', () => {
     const calls = mockApi({ ...base(ex()), 'POST /exits/*': () => ({}) })
     const { w } = await mountApp('/exits')
     expect(w.text()).toContain('进行中 1 张（提前退租 1 · 到期退租 0 · 违约清退 0）')
+    expect(w.findAll('.steps .st').length).toBe(8)
+    expect(w.text()).toContain('当前第 3 步 / 共 8 步 · 协商签署')
+    await w.find('.wiz-foot .btn-p')!.trigger('click')
+    expect(w.text()).toContain('当前第 4 步 / 共 8 步 · 现场验收')
     const doStep = w.findAll('.card .btn-s').find((b) => b.text().startsWith('完成第'))!
     expect(doStep.text()).toBe('完成第 3 步「协商签署」')
     await doStep.trigger('click'); await settle()
@@ -451,21 +499,28 @@ describe('新建合同向导', () => {
     expect(w.find('.f-grid').findAll('select')[2].text()).toContain('0%（不开票）')
   })
 
-  it('第 4 步为租期，拆分为租期与物业两块', async () => {
+  it('第 4 步为日期，三段 3 列对齐且只保留指定日期', async () => {
     mockApi(wizardMocks)
     const { w } = await mountApp('/contracts/new')
-    expect(w.findAll('.steps .st')[3].text()).toContain('租期')
+    expect(w.findAll('.steps .st')[3].text()).toContain('日期')
     await w.findAll('.steps .st')[3].trigger('click'); await settle()
-    const text = w.text()
-    expect(text).toContain('第 4 步 · 租期')
-    expect(text).toContain('免租性质 / 追回口径')
-    expect(text).toContain('物业')
-    expect(text).toContain('起算日（默认 = 租期生效日）')
-    expect(text).toContain('到期日（默认 = 租期到期日）')
-    // 物业起算日默认跟随租期生效日
+    const step4 = w.findAll('.card').find((c) => c.text().includes('第 4 步 · 日期'))!
+    const step4Text = step4.text()
+    expect(step4Text).toContain('第 4 步 · 日期')
+    for (const h of ['合同期限', '租赁期限', '物业期限']) expect(step4Text).toContain(h)
+    for (const label of ['签约日', '生效日', '到期日', '免租日起', '免租日止', '起租日（默认=免租日+1）', '起算日（默认=生效日）']) expect(step4Text).toContain(label)
+    // 第 4 步内不再填写这些字段（数据模型 / 提交载荷 / 合同详情仍保留）
+    for (const label of ['交付日', '验收完成日', '装修期起', '装修期止', '物业到期日', '免租性质 / 追回口径']) expect(step4Text).not.toContain(label)
+    // 三段均为 3 列布局，列宽对齐；每段日期各占一行
+    const grids = step4.findAll('.f-grid')
+    expect(grids.length).toBe(3)
+    for (const g of grids) expect(g.attributes('style')).toContain('repeat(3,1fr)')
+    expect(grids.map((g) => g.findAll('input').length)).toEqual([3, 3, 1])
+    // 物业起算日必填，默认跟随生效日
+    expect(step4.findAll('label').find((l) => l.text().includes('起算日'))!.text()).toContain('*')
     await w.findAll('input[type=date]')[1].setValue('2026-05-01')
     await settle()
-    expect((w.findAll('input[type=date]')[10].element as HTMLInputElement).value).toBe('2026-05-01')
+    expect((w.findAll('input[type=date]')[6].element as HTMLInputElement).value).toBe('2026-05-01')
   })
 
   it('第 5 步租金与优惠：拆为租金 / 物业费 / 优惠方式三块', async () => {
@@ -476,17 +531,145 @@ describe('新建合同向导', () => {
     const text = w.text()
     expect(text).toContain('第 5 步 · 租金与优惠')
     for (const label of ['租金', '物业费', '优惠方式']) expect(text).toContain(label)
-    for (const label of ['季度租金（元/季，不含税）', '计租面积（㎡）', '每年递增（%）', '递增基数', '付款方式 / 押金',
-      '物业单价（元/㎡·月，不含税）', '计算面积（㎡）', '月物业费（不含税，自动计算）', '同计租面积']) expect(text).toContain(label)
+    for (const label of ['季度租金（元/季，不含税）', '计租面积（㎡，房源带入不可修改）', '合同面积（㎡）', '每年递增（%）', '递增基数', '付款方式 / 押金',
+      '物业费（元/㎡·月，不含税）', '计算面积（㎡）', '月物业费（不含税，自动计算）']) expect(text).toContain(label)
+    expect(text).not.toContain('同计租面积')
+    const rentInput = w.findAll('label').find((l) => l.text().includes('计租面积'))!.element.parentElement!.querySelector('input') as HTMLInputElement
+    const contractInput = w.findAll('label').find((l) => l.text() === '合同面积（㎡）')!.element.parentElement!.querySelector('input') as HTMLInputElement
+    const feeInput = w.findAll('label').find((l) => l.text() === '物业费（元/㎡·月，不含税）')!.element.parentElement!.querySelector('input') as HTMLInputElement
+    const calcInput = w.findAll('label').find((l) => l.text() === '计算面积（㎡）')!.element.parentElement!.querySelector('input') as HTMLInputElement
+    expect(rentInput.readOnly).toBe(true)
+    expect(contractInput.readOnly).toBe(false)
+    expect(contractInput.getAttribute('inputmode')).toBe('decimal')
+    expect(feeInput.value).toBe('8')                 // 物业费预填 8
+    contractInput.value = '165.5'; contractInput.dispatchEvent(new Event('input')); await settle()
+    expect(calcInput.value).toBe('165.5')            // 计算面积预填 = 合同面积
+    await w.findAll('.steps .st')[5].trigger('click'); await settle()
+    expect(w.text()).toContain('¥1,324.00')
     expect(text).toContain('租金应收取第 4 步')
     expect(text).toContain('实时测算')
-    expect(text).toContain('物业费与免租期会自动计入')
-    // 押金说明与标签同字号；「同计租面积」为账号档案「编辑」同款小链接
+    // 实时测算只校验 8 项齐备条件：不因合作主体 / 客户 / 房号缺失而阻断
+    const calcText = w.find('.calc').text()
+    expect(calcText).toContain('请先补齐以下必填项，齐备后自动测算')
+    expect(calcText).toContain('齐备条件：生效日 · 到期日 · 起租日 · 起算日 · 季度租金 · 合同面积')
+    for (const label of ['请填写生效日', '请填写到期日', '请填写起租日', '请填写起算日', '请填写季度租金']) expect(calcText).toContain(label)
+    expect(calcText).not.toContain('请选择客户')
+    expect(w.findAll('.calc .badge.b-bad').length).toBeGreaterThan(0)
+    // 押金说明与标签同字号
     const depositHint = w.findAll('span').find((el) => el.text().startsWith('押金（不含税）='))!
     expect(depositHint.attributes('style')).toContain('font-size: 11.5px')
-    const sameArea = w.findAll('.lnk').find((el) => el.text() === '同计租面积')!
-    expect(sameArea.attributes('style')).toContain('font-size: 12px')
-    expect(sameArea.attributes('style')).toContain('font-weight: 400')
+  })
+
+  it('交付日已从日期步骤移除，实时测算只受保留日期影响', async () => {
+    sessionStorage.removeItem('rental-lcm:contract-wizard-draft')
+    const quoteStub = {
+      list_price: 3.2877, monthly_rent: 10000, total_receivable: 360000, total_concession: 0,
+      ner: 3.2877, concession_rate: 0, warn: null, total_days: 1096, yearly: [], concession_items: [],
+      rent_receivable: 360000, rent_concession: 0, free_rent_amount: 0, free_rent_days: 0,
+      prop_monthly: 0, prop_receivable: 0, prop_concession: 0, prop_days: 0, net_total: 360000,
+    }
+    const calls = mockApi({
+      ...common, ...billingMocks,
+      'GET /tenants': () => ({ items: [{ tenant_id: 'T-1', name: '客户甲', kyc_status: '通过', source_channel: '直客' }] }),
+      'GET /units': () => [{ unit_id: 'U1', rent_area: 100, unit_status: '空置' }],
+      'POST /quotes/calc': () => quoteStub,
+    })
+    const { w } = await mountApp('/contracts/new')
+    // 选客户、选房源
+    await w.findAll('.steps .st')[1].trigger('click'); await settle()
+    await w.find('tbody .row-click').trigger('click'); await settle()
+    await w.findAll('.steps .st')[2].trigger('click'); await settle()
+    // 客户行与房源行都在 DOM 中（v-show 隐藏），房源行是第二个可点击行
+    await w.findAll('tbody .row-click')[1].trigger('click'); await settle()
+    // 填齐测算所需字段（日期顺序：签约 / 生效 / 到期 / 免租起 / 免租止 / 起租 / 物业起算）
+    await w.findAll('.steps .st')[3].trigger('click'); await settle()
+    const dates = w.findAll('input[type=date]')
+    expect(dates.length).toBe(7)
+    await dates[0].setValue('2026-10-20')
+    await dates[1].setValue('2026-10-25')
+    await dates[2].setValue('2030-01-31')
+    await dates[5].setValue('2027-02-01')
+    await settle()
+    await w.findAll('.steps .st')[4].trigger('click'); await settle()
+    await w.find('input[placeholder="如 114062.5"]').setValue('30000')
+    // 合同面积为测算齐备条件；录入后计算面积自动预填同值，物业费已默认 8
+    const contractInput = w.findAll('label').find((l) => l.text() === '合同面积（㎡）')!.element.parentElement!.querySelector('input') as HTMLInputElement
+    contractInput.value = '100'; contractInput.dispatchEvent(new Event('input')); await settle()
+    const calcInput = w.findAll('label').find((l) => l.text() === '计算面积（㎡）')!.element.parentElement!.querySelector('input') as HTMLInputElement
+    expect((calcInput as HTMLInputElement).value).toBe('100')
+    await new Promise((r) => setTimeout(r, 400)); await settle()
+    const calcCount = () => calls.filter((c) => c.path === '/quotes/calc').length
+    expect(calcCount()).toBe(1)
+    expect(w.find('.calc').text()).not.toContain('交付日')
+    // 交付日已无输入项；保留的生效日变化仍正常触发重算
+    await w.findAll('.steps .st')[3].trigger('click'); await settle()
+    expect(w.text()).not.toContain('交付日')
+    await w.findAll('input[type=date]')[1].setValue('2026-11-01')
+    await new Promise((r) => setTimeout(r, 400)); await settle()
+    expect(calcCount()).toBe(2)
+    sessionStorage.removeItem('rental-lcm:contract-wizard-draft')
+  })
+})
+
+describe('新建合同 · 未保存填写的本地暂存', () => {
+  const draftMocks = {
+    ...common,
+    'GET /entities': () => ({ items: [{ id: 1, legal_entity: '星辰置业', tax_point: 6, is_valid: true }] }),
+    'GET /bank-accounts': () => ({ items: [{ id: 1, entity_id: 1, account_no: '**** 0801', is_default: true, is_valid: true }] }),
+    'GET /tax-rates': () => ({ items: [{ id: 1, label: '增值税 6%', rate: 6, is_valid: true }] }),
+    'GET /tenants': () => ({ items: [] }), 'GET /pay-terms': () => ({ items: [] }),
+  }
+  const KEY = 'rental-lcm:contract-wizard-draft'
+  const draftState = () => ({
+    billing: { entityId: 1, accountId: 1, taxRateId: 1, needInvoice: true },
+    tenant: null, units: [],
+    dates: { sign_date: '2026-05-01', effective_date: '2026-05-02', rent_start: '2026-05-02', end_date: '2027-05-01' },
+    quarterly: 12345, contractArea: 88.88, escalationPct: 0, escalationBase: '上一年度租金',
+    propertyUnitPrice: 8, propertyArea: null, chips: [], freeMode: 'front_zero', propFreeMode: 'front_zero',
+    payTerms: '押三付三', depositMonths: 3,
+  })
+  const putDraft = () => sessionStorage.setItem(KEY, JSON.stringify({
+    step: 5, state: draftState(), texts: { quarterly: '12,345', propertyArea: '', contractArea: '88.88' }, savedAt: Date.now(),
+  }))
+
+  it('改动后防抖 300ms 写入暂存，立刻不写', async () => {
+    mockApi(draftMocks)
+    const { w } = await mountApp('/contracts/new')
+    await settle()
+    await w.findAll('.steps .st')[1].trigger('click')
+    await settle()
+    expect(sessionStorage.getItem(KEY)).toBeNull()
+    await new Promise((r) => setTimeout(r, 360))
+    const raw = sessionStorage.getItem(KEY)
+    expect(raw).toBeTruthy()
+    expect(JSON.parse(raw!).step).toBe(2)
+  })
+
+  it('重新进入检测到暂存并提示；恢复后回填内容', async () => {
+    putDraft()
+    mockApi(draftMocks)
+    const { w } = await mountApp('/contracts/new')
+    await settle()
+    expect(w.text()).toContain('检测到上次未保存的填写')
+    const restoreBtn = w.findAll('button').find((b) => b.text() === '恢复填写')!
+    await restoreBtn.trigger('click'); await settle()
+    expect(w.text()).not.toContain('检测到上次未保存的填写')
+    await w.findAll('.steps .st')[4].trigger('click'); await settle()
+    const calcInput = w.findAll('label').find((l) => l.text() === '计算面积（㎡）')!.element.parentElement!.querySelector('input') as HTMLInputElement
+    expect(calcInput.value).toBe('88.88')  // 旧暂存未预填时按合同面积回填
+    await w.findAll('.steps .st')[5].trigger('click'); await settle()
+    expect(w.text()).toContain('88.88')
+  })
+
+  it('放弃暂存后清除，提示条消失', async () => {
+    putDraft()
+    mockApi(draftMocks)
+    const { w } = await mountApp('/contracts/new')
+    await settle()
+    const discardBtn = w.findAll('button').find((b) => b.text() === '放弃')!
+    await discardBtn.trigger('click'); await settle()
+    expect(sessionStorage.getItem(KEY)).toBeNull()
+    expect(w.text()).not.toContain('检测到上次未保存的填写')
   })
 })
 void flushPromises; void vi

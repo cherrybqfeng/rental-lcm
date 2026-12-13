@@ -64,7 +64,18 @@ function answer(v: boolean) {
   c?.resolve(v)
 }
 
-const isLong = (f: Field) => f.full || f.type === 'textarea' || f.type === 'multiselect'
+const isLong = (f: Field) => f.full || f.type === 'textarea' || f.type === 'multiselect' || f.type === 'file'
+
+// 按 section 把字段切成若干块；未指定 section 的字段保持原有连续排布
+const groups = computed(() => {
+  const out: { title: string; fields: Field[] }[] = []
+  for (const f of spec.value?.fields ?? []) {
+    const title = f.section ?? ''
+    if (!out.length || out[out.length - 1].title !== title) out.push({ title, fields: [] })
+    out[out.length - 1].fields.push(f)
+  }
+  return out
+})
 </script>
 
 <template>
@@ -77,23 +88,28 @@ const isLong = (f: Field) => f.full || f.type === 'textarea' || f.type === 'mult
           <span class="x" title="关闭" @click="close(null)">✕</span>
         </div>
         <div class="m-body">
-          <div class="f-grid">
-            <template v-for="f in spec.fields" :key="f.key">
-              <div v-if="!f.hidden" :class="{ full: isLong(f) }">
-                <label>{{ f.label }}<span v-if="f.required" class="req">*</span></label>
-                <select v-if="f.type === 'select'" v-model="values[f.key]" :disabled="f.disabled">
-                  <option v-for="o in f.options" :key="o.value" :value="o.value">{{ o.label }}</option>
-                </select>
-                <div v-else-if="f.type === 'multiselect'" class="ms">
-                  <label v-for="o in f.options" :key="o.value" class="ms-i">
-                    <input type="checkbox" :value="o.value" v-model="values[f.key]" :disabled="f.disabled" />
-                    <span>{{ o.label }}</span>
-                  </label>
+          <div v-for="(g, gi) in groups" :key="gi">
+            <div v-if="g.title" class="f-sec">{{ g.title }}</div>
+            <div class="f-grid">
+              <template v-for="f in g.fields" :key="f.key">
+                <div v-if="!f.hidden" :class="{ full: isLong(f) }">
+                  <label>{{ f.label }}<span v-if="f.required" class="req">*</span></label>
+                  <select v-if="f.type === 'select'" v-model="values[f.key]" :disabled="f.disabled">
+                    <option v-for="o in f.options" :key="o.value" :value="o.value">{{ o.label }}</option>
+                  </select>
+                  <div v-else-if="f.type === 'multiselect'" class="ms">
+                    <label v-for="o in f.options" :key="o.value" class="ms-i">
+                      <input type="checkbox" :value="o.value" v-model="values[f.key]" :disabled="f.disabled" />
+                      <span>{{ o.label }}</span>
+                    </label>
+                  </div>
+                  <textarea v-else-if="f.type === 'textarea'" v-model="values[f.key]" :placeholder="f.placeholder" :disabled="f.disabled" rows="3" class="ta"></textarea>
+                  <input v-else-if="f.type === 'file'" type="file" :accept="f.accept" :disabled="f.disabled" class="file-inp"
+                    @change="values[f.key] = ($event.target as HTMLInputElement).files?.[0] ?? ''" />
+                  <input v-else v-model="values[f.key]" :placeholder="f.placeholder || (f.type === 'date' ? 'YYYY-MM-DD' : '')" :disabled="f.disabled" :inputmode="f.type === 'number' ? 'decimal' : undefined" />
                 </div>
-                <textarea v-else-if="f.type === 'textarea'" v-model="values[f.key]" :placeholder="f.placeholder" :disabled="f.disabled" rows="3" class="ta"></textarea>
-                <input v-else v-model="values[f.key]" :placeholder="f.placeholder || (f.type === 'date' ? 'YYYY-MM-DD' : '')" :disabled="f.disabled" :inputmode="f.type === 'number' ? 'decimal' : undefined" />
-              </div>
-            </template>
+              </template>
+            </div>
           </div>
           <template v-if="spec.rows">
             <div class="f-sec" style="margin-top:16px">{{ spec.rows.title }}</div>

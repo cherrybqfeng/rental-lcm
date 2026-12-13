@@ -31,15 +31,14 @@ const canAct = computed(() => can('receivable.manage', 'full'))
 const accrued = computed(() => items.value.filter((c) => c.status !== '作废').reduce((a, c) => a + c.amount, 0))
 const unpaid = computed(() => items.value.filter((c) => c.status !== '作废').reduce((a, c) => a + c.outstanding, 0))
 const basisText = (c: Any) => (c.fee_type === '中介费' ? `月租金（不含税）× ${c.months ?? '—'}` : `${c.basis}（不含税）× ${c.days ?? '—'} 天`)
-const act = (c: Any) => (c.status === '待确认' ? 'confirm' : ['待结算', '部分'].includes(c.status) ? 'settle' : null)
+const act = (c: Any) => (c.status === '待确认' ? 'confirm' : null)
+const canWriteOff = (c: Any) => ['待结算', '部分'].includes(c.status) && !c.reverse_ref
 
-async function doAct(c: Any, a: 'confirm' | 'settle') {
-  if (a === 'confirm') { if (await run(() => api(`/commissions/${encodeURIComponent(c.settle_no)}/confirm`, { method: 'POST', body: {} }), '已确认计提')) await reload(); return }
-  const ok = await formAction({ title: `结算 ${c.settle_no}`, sub: `应付 ${fmtMoney(c.amount)} · 已付 ${fmtMoney(c.paid)} · 未付 ${fmtMoney(c.outstanding)}`, submit: '记录结算', fields: [
-    { key: 'amount', label: '本次结算金额（元，不含税）', type: 'number', required: true, min: 0, value: c.outstanding.toFixed(2) },
-    { key: 'voucher', label: '凭证号', placeholder: '付款凭证 / 流水号' }] },
-    (v) => api(`/commissions/${encodeURIComponent(c.settle_no)}/settle`, { method: 'POST', body: { amount: Number(v.amount), voucher: v.voucher } }), '已记录结算')
-  if (ok) await reload()
+async function doAct(c: Any, a: 'confirm') {
+  if (a === 'confirm' && await run(() => api(`/commissions/${encodeURIComponent(c.settle_no)}/confirm`, { method: 'POST', body: {} }), '已确认计提')) await reload()
+}
+function goPayables(c: Any, mode: 'full' | 'partial') {
+  router.push({ name: 'payables', query: { q: c.settle_no, mode } })
 }
 async function confirmAll() {
   const todo = shown.value.filter((c) => c.status === '待确认')
@@ -49,9 +48,11 @@ async function confirmAll() {
   await reload()
 }
 async function create() {
-  const eligible = contracts.value.filter((c) => !['draft'].includes(c.lc))
-  const ok = await formAction({ title: '新建计提', sub: '一单一费；直客合同不计佣；距上份合同结束 ＞90 天须人工确认首签 / 续约', submit: '计提', fields: [
-    { key: 'contract_id', label: '合同', type: 'select', required: true, full: true, options: eligible.map((c) => ({ value: c.contract_no, label: `${c.contract_no} · ${c.tenant}` })) },
+  const eligible = contracts.value.filter((c) => c.commission_eligible === true)
+  const ok = await formAction({ title: '新建计提', sub: '一单一费；仅可计提「客户获客渠道绑定中介 = 合同成交渠道」的非草稿合同；距上份合同结束 ＞90 天须人工确认首签 / 续约', submit: '计提', fields: [
+    { key: 'contract_id', label: '合同', type: 'select', required: true, full: true, options: eligible.length
+      ? eligible.map((c) => ({ value: c.contract_no, label: `${c.contract_no} · ${c.tenant} · ${c.agent_name || c.agent_id}` }))
+      : [{ value: '', label: '暂无可计提合同（须在客户档案绑定获客中介）' }] },
     { key: 'fee_type', label: '费种', type: 'select', required: true, value: '中介费', options: [{ value: '中介费', label: '中介费' }, { value: '招商服务费', label: '招商服务费' }] },
     { key: 'first_sign_confirm', label: '首签 / 续约（距上份合同＞90 天时须选）', type: 'select', value: '', options: [{ value: '', label: '自动判定' }, { value: 'first', label: '按首签' }, { value: 'renew', label: '按续约' }] }] },
     (v) => api('/commissions', { method: 'POST', body: { contract_id: v.contract_id, fee_type: v.fee_type, ...(v.first_sign_confirm ? { first_sign_confirm: v.first_sign_confirm } : {}) } }), '已计提')
@@ -66,7 +67,7 @@ function exportCsv() {
 <template>
   <div class="main">
     <div class="pagehead">
-      <div><h1>佣金计提</h1><div class="sub">一单一费、独立出单、不与租金账单混编 ｜ 金额均为不含税 ｜ 累计计提 {{ fmtMoney(accrued) }} · 待支付 {{ fmtMoney(unpaid) }}</div></div>
+      <div><h1>佣金计提</h1><div class="sub">一单一费、独立出单 ｜ 仅计提客户获客渠道与合同成交渠道关联的合同 ｜ 确认后到【应付台账】全额 / 部分核销 ｜ 金额均为不含税 ｜ 累计计提 {{ fmtMoney(accrued) }} · 待支付 {{ fmtMoney(unpaid) }}</div></div>
       <div class="acts">
         <button class="btn btn-o" :disabled="!shown.length" @click="exportCsv">导出 CSV</button>
         <template v-if="canAct"><button class="btn btn-o" @click="create">＋ 新建计提</button><button class="btn btn-p" @click="confirmAll">批量确认计提</button></template>
@@ -91,7 +92,7 @@ function exportCsv() {
               <td>{{ c.reverse_ref ? `${c.fee_type}（冲回）` : c.fee_type }}</td><td class="mono">{{ basisText(c) }}</td>
               <td class="num">{{ fmtMoney(c.amount) }}</td><td class="num">{{ fmtMoney(c.outstanding) }}</td>
               <td><span class="badge" :class="STATUS_CLS[c.status] ?? 'b-gray'">{{ c.status }}</span></td>
-              <td class="op"><span v-if="canAct && act(c)" class="lnk" @click="doAct(c, act(c)!)">{{ act(c) === 'confirm' ? '确认' : '结算' }}</span></td>
+              <td class="op"><span v-if="canAct && act(c)" class="lnk" @click="doAct(c, act(c)!)">确认</span><template v-if="canAct && canWriteOff(c)"><span class="lnk" style="margin-left:8px" @click="goPayables(c, 'full')">全额核销</span><span class="lnk" style="margin-left:8px" @click="goPayables(c, 'partial')">部分核销</span></template></td>
             </tr>
             <tr v-if="!pager.slice.value.length"><td colspan="9" class="empty">{{ loading ? '载入中…' : '没有计提单' }}</td></tr>
           </tbody>

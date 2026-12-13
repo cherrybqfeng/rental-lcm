@@ -32,11 +32,11 @@ const AGENT_BASE_FIELDS = (a?: Any): Field[] => [
   { key: 'is_exclusive', label: '独家合作', type: 'select', value: String(a?.is_exclusive ?? false), options: [{ value: 'false', label: '否' }, { value: 'true', label: '是' }] },
 ]
 const FEE_RULE_FIELDS = (a?: Any): Field[] => [
-  { key: 'fee_months', label: '中介费 · 首签月数', type: 'number', required: true, min: 0, value: String(a?.fee_rule?.months ?? '1.5') },
-  { key: 'fee_renew_pct', label: '中介费 · 续约比例（%）', type: 'number', min: 0, value: String(a?.fee_rule?.renew_pct ?? '50') },
-  { key: 'fee_gap_days', label: '中介费 · 判定间隔（天）', type: 'number', min: 0, value: String(a?.fee_rule?.gap_days ?? '90') },
-  { key: 'svc_first', label: '招商服务费 · 首签天数', type: 'number', min: 0, value: String(a?.agent_svc_days?.first ?? 45) },
-  { key: 'svc_renew', label: '招商服务费 · 续签天数', type: 'number', min: 0, value: String(a?.agent_svc_days?.renew ?? 20) },
+  { key: 'fee_months', label: '首签月数', section: '中介费规则', type: 'number', required: true, min: 0, value: String(a?.fee_rule?.months ?? '1.5') },
+  { key: 'fee_renew_pct', label: '续约比例（%）', section: '中介费规则', type: 'number', min: 0, value: String(a?.fee_rule?.renew_pct ?? '50') },
+  { key: 'fee_gap_days', label: '判定间隔（天）', section: '中介费规则', type: 'number', min: 0, value: String(a?.fee_rule?.gap_days ?? '90') },
+  { key: 'svc_first', label: '首签天数', section: '招商服务费规则', type: 'number', min: 0, value: String(a?.agent_svc_days?.first ?? 45) },
+  { key: 'svc_renew', label: '续签天数', section: '招商服务费规则', type: 'number', min: 0, value: String(a?.agent_svc_days?.renew ?? 20) },
 ]
 const agentBody = (v: Any) => ({
   agent: v.agent, agent_type: v.agent_type, settle_cycle: v.settle_cycle,
@@ -46,7 +46,7 @@ const agentBody = (v: Any) => ({
 })
 
 async function addAgent() {
-  const ok = await formAction({ title: '新增中介', sub: '中介费规则按该中介单独配置，历史单据不追溯', submit: '创建', fields: [...AGENT_BASE_FIELDS(), ...FEE_RULE_FIELDS()] },
+  const ok = await formAction({ title: '新增中介', sub: '中介费与招商服务费规则按该中介单独配置，历史单据不追溯', submit: '创建', fields: [...AGENT_BASE_FIELDS(), ...FEE_RULE_FIELDS()] },
     (v) => api('/agents', { method: 'POST', body: agentBody(v) }), '中介已创建')
   if (ok) await reload()
 }
@@ -86,11 +86,11 @@ async function toggleStatus() {
 async function editRule() {
   const a = current.value
   if (!a) return
-  const ok = await formAction({ title: `编辑 ${a.agent} 的规则`, sub: '含中介费与招商服务费首签 / 续签天数；仅影响后续计提单，历史单据不追溯', submit: '保存', fields: FEE_RULE_FIELDS(a) },
+  const ok = await formAction({ title: `编辑 ${a.agent} 的规则`, sub: '中介费按首签月数 / 续约比例 / 判定间隔配置；招商服务费按首签 / 续签天数配置；仅影响后续计提单，历史单据不追溯', wide: true, fields: FEE_RULE_FIELDS(a), submit: '保存' },
     (v) => api(`/agents/${a.agent_id}/fee-rule`, { method: 'PUT', body: {
       fee_rule: { months: Number(v.fee_months), renew_pct: Number(v.fee_renew_pct), gap_days: Number(v.fee_gap_days) },
       agent_svc_days: { first: Number(v.svc_first), renew: Number(v.svc_renew) },
-    } }), '中介规则已保存')
+    } }), '中介费与招商服务费规则已保存')
   if (ok) await reload()
 }
 </script>

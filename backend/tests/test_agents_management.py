@@ -6,6 +6,7 @@ from apps.lcm.models import Agent
 def contract_payload(t, units):
     return {"tenant_id": t.tenant_id, "units": [{"unit_id": units[0].unit_id, "rent_area": 168}],
             "sign_date": "2025-02-18", "effective_date": "2025-02-25", "delivery_date": "2025-02-26",
+            "prop_start_date": "2025-02-25",
             "free_start": "2025-02-26", "free_end": "2025-02-28", "rent_start": "2025-03-01",
             "end_date": "2028-02-28", "price_day": "2.5", "escalation_rate": "0.05",
             "pay_terms": "押三付三", "deposit_months": 3}
@@ -49,6 +50,8 @@ def test_agent_status_blocks_new_contract(client_for, seed_units):
     zs = client_for("招商", "zs_ags")
     units, t = seed_units
     aid = _new(zs, "状态测试代理").data["agent_id"]
+    t.source_channel, t.source_agent = "中介", Agent.objects.get(agent_id=aid)
+    t.save(update_fields=["source_channel", "source_agent"])
 
     assert zs.put(f"/api/v1/agents/{aid}/status", {"is_active": False}, format="json").status_code == 200
     p = contract_payload(t, units)

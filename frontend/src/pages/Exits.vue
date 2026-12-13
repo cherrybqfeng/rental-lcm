@@ -121,12 +121,15 @@ async function cancel() {
       </div>
       <div v-if="current" class="card" style="margin-top:14px">
         <h3>{{ current.no }} · {{ REASON[current.reason] }} <span class="badge" :class="ST[current.status]?.[1]">{{ ST[current.status]?.[0] }}</span></h3>
-        <div class="steps" style="margin:6px 0 14px">
-          <div v-for="(n, i) in EXIT_STEPS" :key="n" class="st" :class="{ done: (current.done ?? []).includes(i + 1), cur: current.status === 'active' && stepNo === i + 1, sel: viewStep === i + 1 }" style="cursor:pointer" @click="viewStep = i + 1">
+        <div class="steps">
+          <div v-for="(n, i) in EXIT_STEPS" :key="n" class="st" :class="{ cur: viewStep === i + 1, done: (current.done ?? []).includes(i + 1) }" style="cursor:pointer" @click="viewStep = i + 1">
             <span class="c">{{ i + 1 }}</span><div>{{ n }}</div>
           </div>
         </div>
-        <div style="font-size:12.5px;color:#5b6673;line-height:1.9"><b>第 {{ viewStep }} 步「{{ EXIT_STEPS[viewStep - 1] }}」</b>：{{ EXIT_STEP_HELP[viewStep - 1] }}</div>
+        <div v-for="n in EXIT_STEPS.length" :key="n" v-show="viewStep === n" class="card" style="background:#fff;border:1px solid var(--line);box-shadow:none;margin-bottom:10px">
+          <h3>第 {{ n }} 步 · {{ EXIT_STEPS[n - 1] }} <span class="badge" :class="(current.done ?? []).includes(n) ? 'b-ok' : current.status === 'active' && stepNo === n ? 'b-warn' : 'b-gray'">{{ (current.done ?? []).includes(n) ? '已完成' : current.status === 'active' && stepNo === n ? '当前办理' : '待办理' }}</span></h3>
+          <div style="font-size:12.5px;color:#5b6673;line-height:1.9">{{ EXIT_STEP_HELP[n - 1] }}</div>
+        </div>
         <div style="border-top:1px dashed var(--line);margin:12px 0"></div>
         <div v-if="current.status === 'active' && canAct" style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn btn-p btn-s" :disabled="allDone" @click="doStep">{{ allDone ? '八步已全部完成' : `完成第 ${stepNo} 步「${EXIT_STEPS[stepNo - 1]}」` }}</button>
@@ -136,6 +139,12 @@ async function cancel() {
           <button class="btn btn-o btn-s" @click="cancel">取消退租</button>
         </div>
         <div v-else style="font-size:12px;color:#8a96ad">{{ current.status === 'active' ? '当前角色只读，无办理权限。' : '该退租单已结束，只读。' }}</div>
+        <div class="wiz-foot" style="display:flex;align-items:center;margin-top:14px">
+          <button class="btn btn-o" :disabled="viewStep === 1" @click="viewStep--">← 上一步</button>
+          <div style="margin:0 auto;font-size:11.5px;color:#8a96ad">当前第 {{ viewStep }} 步 / 共 {{ EXIT_STEPS.length }} 步 · {{ EXIT_STEPS[viewStep - 1] }}</div>
+          <button v-if="viewStep < EXIT_STEPS.length" class="btn btn-p" @click="viewStep++">下一步：{{ EXIT_STEPS[viewStep] }} →</button>
+          <button v-else class="btn btn-o" :disabled="viewStep === EXIT_STEPS.length" @click="viewStep = EXIT_STEPS.length">已到最后一步</button>
+        </div>
       </div>
     </template>
   </div>

@@ -31,7 +31,7 @@ export function billStatus(b: Record<string, any>): [string, string] {
   return b.bill_status === 'paid' ? ['已核销', 'b-ok']
     : b.bill_status === 'partial' ? ['部分核销', 'b-warn']
     : b.bill_status === 'overdue' ? [`逾期 ${b.overdue_days} 天`, 'b-bad']
-    : ['待收', 'b-info']
+    : ['待核销', 'b-info']
 }
 
 /** 常用收款科目（与后端 apps/lcm/constants.py CATS 保持一致） */

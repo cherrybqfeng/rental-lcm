@@ -44,8 +44,11 @@ describe('中介与规则配置', () => {
     expect(spec.fields.map((f) => f.key)).toEqual([
       'fee_months', 'fee_renew_pct', 'fee_gap_days', 'svc_first', 'svc_renew',
     ])
-    expect(spec.fields.map((f) => f.label)).toContain('招商服务费 · 首签天数')
-    expect(spec.fields.map((f) => f.label)).toContain('招商服务费 · 续签天数')
+    expect(spec.fields.map((f) => f.section)).toEqual([
+      '中介费规则', '中介费规则', '中介费规则', '招商服务费规则', '招商服务费规则',
+    ])
+    expect(spec.fields.map((f) => f.label)).toContain('首签天数')
+    expect(spec.fields.map((f) => f.label)).toContain('续签天数')
     const v = { fee_months: '2', fee_renew_pct: '60', fee_gap_days: '120', svc_first: '60', svc_renew: '25' }
     expect(await spec.onSubmit!(v)).toBeUndefined()
     expect(calls.find((c) => c.method === 'PUT' && c.path === '/agents/A-1/fee-rule')!.body).toEqual({
@@ -53,7 +56,7 @@ describe('中介与规则配置', () => {
       agent_svc_days: { first: 60, renew: 25 },
     })
     dialog.form!.resolve(v); await settle()
-    expect(dialog.toast).toBe('中介规则已保存')
+    expect(dialog.toast).toBe('中介费与招商服务费规则已保存')
   })
 
   it('编辑资料只含基础信息；删除与停用须确认后调用对应接口', async () => {

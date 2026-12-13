@@ -82,6 +82,9 @@ class Tenant(models.Model):
     kyc_status = models.CharField(max_length=8, default="未查")
     blacklist_flag = models.BooleanField(default=False)
     source_channel = models.CharField(max_length=32, blank=True)
+    # 获客渠道为「中介」时绑定的具体中介：合同成交渠道由此带入，佣金只认此关联
+    source_agent = models.ForeignKey("Agent", null=True, blank=True, on_delete=models.PROTECT,
+                                     related_name="source_tenants")
     first_sign_date = models.DateField(null=True, blank=True)
 
 
@@ -130,6 +133,23 @@ class PayTermsDict(models.Model):
     created_by = models.CharField(max_length=64, blank=True)
 
 
+class FreeModeDict(models.Model):
+    """免租处理方式字典：前段不付 / 后段不付 / 平摊，算法按 code 绑定，管理员只维护文案与启停。"""
+    ALGORITHMS = (("front_zero", "前X天/月不付"), ("back_zero", "最后X天/月不付"), ("spread", "平摊到每个月"))
+    code = models.CharField(max_length=16, unique=True)
+    label = models.CharField(max_length=32)
+    algorithm = models.CharField(max_length=16, choices=ALGORITHMS)
+    description = models.CharField(max_length=200, blank=True)
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["sort_order", "code"]
+        verbose_name = "免租处理方式"
+        verbose_name_plural = "免租处理方式字典"
+
+
 class Contract(models.Model):
     LC = ["draft", "pending_sign", "signed", "leasing", "amended", "expired", "vacating", "terminated"]
     contract_no = models.CharField(max_length=16, unique=True)  # YYYY-NNN 或 YYYY-NNN-temp
@@ -137,7 +157,8 @@ class Contract(models.Model):
     agent = models.ForeignKey(Agent, null=True, blank=True, on_delete=models.PROTECT)
     contract_type = models.CharField(max_length=8, default="固定租期")
     template_version = models.CharField(max_length=8, default="V1.2")
-    area = models.DecimalField(**M)
+    area = models.DecimalField(**M)                                  # 计租面积（房源拉入，不可修改）
+    contract_area = models.DecimalField(null=True, blank=True, **M)  # 合同面积（手动录入）
     # 八个独立日期（禁止文本混装）
     sign_date = models.DateField()
     effective_date = models.DateField(null=True, blank=True)
@@ -165,8 +186,12 @@ class Contract(models.Model):
     prop_price_month = models.DecimalField(null=True, blank=True, **P)  # 派生：物业单价 × 计算面积
     prop_start_date = models.DateField(null=True, blank=True)  # 物业起算日
     prop_end_date = models.DateField(null=True, blank=True)    # 物业到期日，默认同租期到期日
-    rent_free_mode = models.CharField(max_length=8, blank=True)
+    rent_free_mode = models.CharField(max_length=16, blank=True)
     rent_free_clawback = models.CharField(max_length=8, blank=True)
+    # 应收计划免租口径：天数按日历月换算展示，算法由 FreeModeDict.code 绑定
+    rent_free_days = models.PositiveSmallIntegerField(default=0)
+    prop_free_days = models.PositiveSmallIntegerField(default=0)
+    prop_free_mode = models.CharField(max_length=16, blank=True)
     rent_concessions = models.JSONField(default=list)
     # 快照（主数据调整不追溯）
     entity = models.ForeignKey(Entity, null=True, blank=True, on_delete=models.PROTECT)  # 合作主体；快照字段见 entity_name
@@ -288,9 +313,22 @@ class Commission(models.Model):
     reverse_ref = models.CharField(max_length=24, blank=True)
     settle_date = models.DateField(null=True, blank=True)
     voucher = models.CharField(max_length=40, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, null=True, blank=True)  # 应付台账的计提日期；历史单可空
 
     class Meta:
         unique_together = [("contract", "fee_type", "reverse_ref")]  # 一单一费，防重复
+
+
+class CommissionPayment(models.Model):
+    """佣金核销流水：只增不改；更正走红冲（负数记录），不物理删除。"""
+    commission = models.ForeignKey(Commission, on_delete=models.PROTECT, related_name="payments")
+    amount = models.DecimalField(**M)
+    paid_date = models.DateField()
+    voucher_no = models.CharField(max_length=40, blank=True)
+    remark = models.CharField(max_length=300, blank=True)
+    operator = models.CharField(max_length=64, blank=True)
+    reverses = models.OneToOneField("self", null=True, blank=True, on_delete=models.PROTECT, related_name="reversal")
+    created_at = models.DateTimeField(auto_now_add=True)
 
 
 class Exit(models.Model):
@@ -369,6 +407,32 @@ class ImportBatch(models.Model):
     created_by = models.CharField(max_length=64, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     executed_at = models.DateTimeField(null=True, blank=True)
+
+
+class ContractTemplate(models.Model):
+    """合同模板（基础数据）：同一 code 下多个版本，仅一个版本启用。
+    文件本体在 docstore（MongoDB / 本地 mongomock），关系库只存元数据、SHA-256 与识别出的占位符。
+    """
+    code = models.CharField(max_length=32, db_index=True)          # 模板编号，跨版本共享
+    name = models.CharField(max_length=128)
+    version = models.PositiveIntegerField()                        # 1, 2, 3 ... 自动递增
+    file_name = models.CharField(max_length=255)
+    mime = models.CharField(max_length=96, blank=True)
+    size = models.PositiveIntegerField(default=0)
+    file_hash = models.CharField(max_length=64)
+    mongo_ref = models.CharField(max_length=40)
+    placeholders = models.JSONField(default=list)                  # [{token, table, attribute}] 去重保序
+    is_active = models.BooleanField(default=False)                 # 同一 code 下仅一个版本启用
+    remark = models.CharField(max_length=200, blank=True)
+    created_by = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    is_deleted = models.BooleanField(default=False)
+
+    class Meta:
+        unique_together = [("code", "version")]
+        ordering = ["code", "-version"]
+        verbose_name = "合同模板"
+        verbose_name_plural = "合同模板"
 
 
 class Reconciliation(models.Model):

@@ -1,16 +1,30 @@
 <script setup lang="ts">
 // 新建合同向导：合作主体 → 客户 → 房源 → 租期（含物业期间）→ 租金与优惠（实时测算）→ 确认提交并送审
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { run, usePage } from '../composables/usePage'
 import { confirmBox, formAction, toast } from '../stores/dialog'
 import { fmtArea, fmtMoney, todayLocal } from '../lib/format'
-import { ALL_DATE_FIELDS, CONCESSION_OPTIONS, DATE_FIELDS, PROP_DATE_FIELDS, buildPayload, listPrice, nextDay, propertyArea, propertyMonthly, totalArea, validateWizard, type WizardState } from '../lib/wizard'
+import { ALL_DATE_FIELDS, CONCESSION_OPTIONS, buildPayload, draftHasContent, freeSpanLabel, listPrice, nextDay, propFreeDays, propertyArea, propertyMonthly, rentFreeDays, totalArea, validateForQuote, validateWizard, type WizardDraft, type WizardState } from '../lib/wizard'
 import { isDate, type Any } from '../lib/forms'
 
 const router = useRouter()
-const STEPS = ['合作主体', '客户', '房源', '租期', '租金与优惠', '确认']
+const STEPS = ['合作主体', '客户', '房源', '日期', '租金与优惠', '确认']
+// 第 4 步三段日期：均按 3 列布局，三段列宽对齐；其余日期仍在数据模型 / 提交载荷 / 合同详情中保留
+const TERM_DATES = [
+  { key: 'sign_date', label: '签约日', required: true },
+  { key: 'effective_date', label: '生效日', required: true },
+  { key: 'end_date', label: '到期日', required: true },
+]
+const LEASE_DATES = [
+  { key: 'free_start', label: '免租日起', required: false },
+  { key: 'free_end', label: '免租日止', required: false },
+  { key: 'rent_start', label: '起租日（默认=免租日+1）', required: true },
+]
+const PROP_TERM_DATES = [
+  { key: 'prop_start_date', label: '起算日（默认=生效日）', required: true },
+]
 const step = ref(1)
 const tenants = ref<Any[]>([])
 const units = ref<Any[]>([])
@@ -18,26 +32,91 @@ const payTermsList = ref<Any[]>([])
 const entities = ref<Any[]>([])
 const accounts = ref<Any[]>([])
 const taxRates = ref<Any[]>([])
+const agents = ref<Any[]>([])
+const freeModes = ref<Any[]>([])
 const tq = ref('')
 const tLevel = ref('')
 const s = reactive<WizardState>({
   billing: { entityId: null, accountId: null, taxRateId: null, needInvoice: true },
-  tenant: null, units: [], dates: { sign_date: todayLocal() }, quarterly: 0, escalationPct: 0,
-  escalationBase: '上一年度租金', propertyUnitPrice: 0, propertyArea: null,
-  chips: [], freeMode: '', payTerms: '押三付三', depositMonths: 3,
+  tenant: null, units: [], dates: { sign_date: todayLocal() }, quarterly: 0, contractArea: null, escalationPct: 0,
+  escalationBase: '上一年度租金', propertyUnitPrice: 8, propertyArea: null,
+  chips: [], freeMode: '', propFreeMode: '', payTerms: '押三付三', depositMonths: 3,
 })
 const quarterlyText = ref('')
-const propertyAreaText = ref('')  // 留空 = 物业计算面积同计租面积
+const propertyAreaText = ref('')  // 默认随合同面积预填，可手改
+const contractAreaText = ref('')  // 合同面积：手动录入（仅数字）
 const quote = ref<Any | null>(null)
 const submitting = ref(false)
 let idem = ''
 let propStartAuto = ''
+let propAreaManual = false   // 用户手改过计算面积后不再自动跟随合同面积
+let syncingPropArea = false
 
+// ── 未保存填写的本地暂存（sessionStorage + watch 防抖）──────────────────
+// 关标签页即失效、刷新可恢复；每敲一下不清空计时器，停手 300ms 才写入一次。
+const DRAFT_KEY = 'rental-lcm:contract-wizard-draft'
+const restorable = ref<WizardDraft | null>(null)  // 检测到的可恢复暂存（未确认前展示提示条）
+let hydrated = false  // 恢复回填期间暂停写入，避免覆盖暂存
+let hydrateTimer: ReturnType<typeof setTimeout> | undefined
+
+function readDraft(): WizardDraft | null {
+  try {
+    const raw = sessionStorage.getItem(DRAFT_KEY)
+    if (!raw) return null
+    const d = JSON.parse(raw) as WizardDraft
+    return draftHasContent(d) ? d : null
+  } catch { return null }
+}
+function writeDraft() {
+  if (!hydrated || !draftHasContent({ state: s, step: step.value } as WizardDraft)) return
+  try {
+    const d: WizardDraft = {
+      step: step.value,
+      state: JSON.parse(JSON.stringify(s)),
+      texts: { quarterly: quarterlyText.value, propertyArea: propertyAreaText.value, contractArea: contractAreaText.value },
+      savedAt: Date.now(),
+    }
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify(d))
+  } catch { /* 隐私模式 / 超额：静默降级，不影响填写 */ }
+}
+function clearDraft() {
+  try { sessionStorage.removeItem(DRAFT_KEY) } catch { /* ignore */ }
+  restorable.value = null
+}
+function restoreDraft() {
+  const d = restorable.value
+  if (!d?.state) return
+  hydrated = false
+  clearTimeout(hydrateTimer)
+  Object.assign(s, d.state)
+  step.value = d.step || 1
+  quarterlyText.value = d.texts?.quarterly ?? ''
+  contractAreaText.value = d.texts?.contractArea ?? ''
+  // 旧暂存未预填计算面积：按当前口径回填合同面积；用户手改过的值保留
+  const savedArea = d.texts?.propertyArea ?? ''
+  propertyAreaText.value = savedArea || contractAreaText.value
+  s.propertyArea = positiveNumber(propertyAreaText.value)
+  propAreaManual = !!savedArea && savedArea !== contractAreaText.value
+  restorable.value = null
+  toast('已恢复上次未保存的填写')
+  hydrateTimer = setTimeout(() => { hydrated = true }, 400)
+}
+function discardDraft() {
+  clearDraft()
+  toast('已清除上次未保存的填写')
+}
+function cancel() {
+  clearDraft()
+  router.push({ name: 'contracts' })
+}
+
+// 数据加载完成后再读取暂存：避免 usePage 里的默认值初始化覆盖恢复内容
 const { loading, reload } = usePage(async () => {
-  const [t, u, d, e, a, r] = await Promise.all([
+  const [t, u, d, e, a, r, ag, fm] = await Promise.all([
     api('/tenants?page_size=200'), api('/units').catch(() => []), api('/pay-terms').catch(() => ({ items: [] })),
     api('/entities').catch(() => ({ items: [] })), api('/bank-accounts').catch(() => ({ items: [] })),
-    api('/tax-rates').catch(() => ({ items: [] })),
+    api('/tax-rates').catch(() => ({ items: [] })), api('/agents').catch(() => []),
+    api('/free-modes').catch(() => ({ items: [] })),
   ])
   tenants.value = t.items
   units.value = u
@@ -45,12 +124,31 @@ const { loading, reload } = usePage(async () => {
   entities.value = e.items
   accounts.value = a.items
   taxRates.value = r.items
+  agents.value = ag
+  freeModes.value = fm.items
+  if (freeModes.value.length && !freeModes.value.some((x: Any) => x.code === s.freeMode)) s.freeMode = freeModes.value[0].code
+  if (freeModes.value.length && !freeModes.value.some((x: Any) => x.code === s.propFreeMode)) s.propFreeMode = freeModes.value[0].code
   if (payTermsList.value.length && !payTermsList.value.some((x: Any) => x.code === s.payTerms)) {
     s.payTerms = payTermsList.value[0].code
   }
   updateDepositFromDict()
   syncBillingDefaults()
+  // 加载完成后才读取暂存：此时默认主体 / 账号 / 渠道已就位，恢复内容不会被默认值覆盖
+  restorable.value = readDraft()
+  hydrated = true
 })
+
+// 监听整份向导状态变化，停手 300ms 后写一次暂存（含步骤与三个文本输入）
+let draftTimer: ReturnType<typeof setTimeout> | undefined
+watch(() => [JSON.stringify(s), step.value, quarterlyText.value, propertyAreaText.value, contractAreaText.value], () => {
+  if (!hydrated) return
+  clearTimeout(draftTimer)
+  draftTimer = setTimeout(writeDraft, 300)
+})
+// 关标签页 / 刷新的最后兜底：不等 300ms，立即同步写入当前内容
+function flushOnLeave() { if (hydrated) writeDraft() }
+onMounted(() => window.addEventListener('beforeunload', flushOnLeave))
+onUnmounted(() => { clearTimeout(draftTimer); window.removeEventListener('beforeunload', flushOnLeave) })
 
 function updateDepositFromDict() {
   const item = payTermsList.value.find((x: Any) => x.code === s.payTerms)
@@ -62,9 +160,18 @@ watch(() => s.payTerms, updateDepositFromDict)
 const shownTenants = computed(() => tenants.value.filter((t) => (!tq.value || `${t.name}${t.contact}${t.tenant_id}`.includes(tq.value)) && (!tLevel.value || t.credit_level === tLevel.value)))
 const selectable = computed(() => units.value.filter((u) => !['在租', '退租中'].includes(u.unit_status)))
 const errors = computed(() => validateWizard(s))
+// 实时测算用：交付日完全不参与联动（不触发重算、不阻断测算、不在测算面板提示）
+const quoteErrors = computed(() => validateForQuote(s))
 const tenantWarn = computed(() => (!s.tenant ? '' : s.tenant.blacklist_flag ? '黑名单客户，签约前建议确认' : ['未查', '拒绝'].includes(s.tenant.kyc_status) ? `客户准入「${s.tenant.kyc_status}」，建议复核` : ''))
 const depositAmount = computed(() => s.depositMonths * (s.quarterly / 3))
 const currentTerm = computed(() => payTermsList.value.find((p: Any) => p.code === s.payTerms) ?? null)
+const activeFreeModes = computed(() => freeModes.value.filter((m: Any) => m.is_active !== false))
+const rentX = computed(() => rentFreeDays(s))
+const propX = computed(() => propFreeDays(s))
+const rentXLabel = computed(() => freeSpanLabel(rentX.value, s.dates.free_start || s.dates.effective_date || ''))
+const propXLabel = computed(() => freeSpanLabel(propX.value, s.dates.prop_start_date || s.dates.effective_date || ''))
+const rentModeLabel = computed(() => activeFreeModes.value.find((m: Any) => m.code === s.freeMode)?.label ?? s.freeMode ?? '—')
+const propModeLabel = computed(() => activeFreeModes.value.find((m: Any) => m.code === s.propFreeMode)?.label ?? s.propFreeMode ?? '—')
 const activeEntities = computed(() => entities.value.filter((e) => e.is_valid !== false))
 const activeAccounts = computed(() => accounts.value.filter((a) => a.is_valid !== false))
 const activeTaxRates = computed(() => taxRates.value.filter((t) => t.is_valid !== false))
@@ -126,22 +233,36 @@ watch(() => s.dates.effective_date, (v) => {
   }
 })
 
-watch(quarterlyText, (v) => { const n = parseFloat(v.replace(/[,¥\s]/g, '')); s.quarterly = Number.isFinite(n) && n > 0 ? n : 0 })
-watch(propertyAreaText, (v) => { const n = parseFloat(String(v).replace(/[,㎡\s]/g, '')); s.propertyArea = Number.isFinite(n) && n > 0 ? n : null })
-function useRentArea() {
-  const a = totalArea(s)
-  s.propertyArea = a || null
-  propertyAreaText.value = a ? String(a) : ''
+function positiveNumber(v: string): number | null {
+  const n = parseFloat(String(v ?? '').replace(/[,㎡\s]/g, ''))
+  return Number.isFinite(n) && n > 0 ? n : null
 }
+function fillPropAreaFromContract(n: number | null) {
+  syncingPropArea = true
+  s.propertyArea = n
+  propertyAreaText.value = n != null ? String(n) : ''
+  void nextTick(() => { syncingPropArea = false })
+}
+watch(quarterlyText, (v) => { const n = parseFloat(v.replace(/[,¥\s]/g, '')); s.quarterly = Number.isFinite(n) && n > 0 ? n : 0 })
+watch(propertyAreaText, (v) => {
+  if (syncingPropArea) return
+  s.propertyArea = positiveNumber(v)
+  propAreaManual = String(v ?? '').trim() !== ''   // 清空后再次录入合同面积可重新预填
+})
+watch(contractAreaText, (v) => {
+  const n = positiveNumber(v)
+  s.contractArea = n
+  if (!propAreaManual || !String(propertyAreaText.value ?? '').trim()) fillPropAreaFromContract(n)
+})
 
-// 实时测算（防抖 300ms）
+// 实时测算（防抖 300ms）：与「提交前校验」共用同一套校验，但交付日完全不参与联动
 let timer: ReturnType<typeof setTimeout> | undefined
-watch(() => [listPrice(s), s.dates.effective_date, s.dates.rent_start, s.dates.end_date, s.dates.free_start, s.dates.free_end,
-  s.dates.prop_start_date, s.dates.prop_end_date, s.escalationPct, s.escalationBase,
+watch(() => [quoteErrors.value.join('|'), listPrice(s), s.dates.effective_date, s.dates.rent_start, s.dates.end_date, s.dates.free_start, s.dates.free_end,
+  s.dates.prop_start_date, s.dates.prop_end_date, s.quarterly, s.contractArea, s.escalationPct, s.escalationBase,
   s.propertyUnitPrice, propertyArea(s), [...s.chips].join(','), totalArea(s)], () => {
   clearTimeout(timer)
   quote.value = null
-  if (!(listPrice(s) > 0) || !isDate(s.dates.rent_start ?? '') || !isDate(s.dates.end_date ?? '')) return
+  if (quoteErrors.value.length) return
   timer = setTimeout(async () => {
     quote.value = await api('/quotes/calc', { method: 'POST', body: {
       area: totalArea(s), list_price: listPrice(s).toFixed(4), effective_date: s.dates.effective_date,
@@ -153,11 +274,22 @@ watch(() => [listPrice(s), s.dates.effective_date, s.dates.rent_start, s.dates.e
       concessions: s.chips.map((i) => CONCESSION_OPTIONS[Number(i)].c) } }).catch(() => null)
   }, 300)
 })
-watch(() => JSON.stringify([s.billing, s.tenant?.tenant_id, s.units, s.dates, s.quarterly, s.escalationPct,
-  s.escalationBase, s.propertyUnitPrice, s.propertyArea, s.chips, s.payTerms, s.depositMonths]), () => (idem = ''))
+watch(() => JSON.stringify([s.billing, s.tenant?.tenant_id, s.units, s.dates, s.quarterly, s.contractArea, s.escalationPct,
+  s.escalationBase, s.propertyUnitPrice, s.propertyArea, s.chips, s.payTerms, s.depositMonths,
+  s.freeMode, s.propFreeMode]), () => (idem = ''))
 
+const SOURCES = ['直客', '中介', '老客户推荐', '线上', '其他']
+const sourceAgentOptions = () => [
+  { value: '', label: '— 不绑定中介 —' },
+  ...agents.value.filter((a) => a.is_active !== false).map((a) => ({ value: a.agent_id, label: `${a.agent}（${a.agent_id}）` })),
+]
+function ensureSourceAgent(v: Any) {
+  if (v.source_channel === '中介' && !v.source_agent_id) throw new Error('获客渠道为「中介」时，请选择具体中介')
+  if (v.source_channel !== '中介') v.source_agent_id = ''
+  return v
+}
 async function createTenant() {
-  const ok = await formAction({ title: '新增客户', sub: '公司必填信用代码；个人必填证件号（脱敏存储）', submit: '创建客户', wide: true, fields: [
+  const ok = await formAction({ title: '新增客户', sub: '公司必填信用代码；个人必填证件号（脱敏存储）；获客渠道为中介时须绑定具体中介', submit: '创建客户', wide: true, fields: [
     { key: 'name', label: '客户名称', required: true, placeholder: '如：某某科技有限公司' },
     { key: 'tenant_type', label: '客户类型', type: 'select', required: true, value: '公司', options: [{ value: '公司', label: '公司' }, { value: '个人', label: '个人' }] },
     { key: 'credit_code', label: '信用代码 / 证件号', required: true, placeholder: '统一社会信用代码或个人身份证号' },
@@ -166,9 +298,10 @@ async function createTenant() {
     { key: 'email', label: '邮箱', placeholder: 'name@example.com' },
     { key: 'legal_rep', label: '法定代表人', placeholder: '个体户/公司填写' },
     { key: 'industry', label: '所属行业', placeholder: '如：科技 / 零售' },
-    { key: 'source_channel', label: '来源渠道', placeholder: '如：中介 / 自拓' },
+    { key: 'source_channel', label: '获客渠道', type: 'select', value: '直客', options: SOURCES.map((x) => ({ value: x, label: x })) },
+    { key: 'source_agent_id', label: '获客中介（渠道=中介时必选）', type: 'select', value: '', options: sourceAgentOptions(), full: true },
   ] },
-    (v) => api('/tenants', { method: 'POST', body: v }).then((res) => { tenants.value.push(res); s.tenant = res; return true }), '客户已创建')
+    (v) => api('/tenants', { method: 'POST', body: ensureSourceAgent(v) }).then((res) => { tenants.value.push(res); s.tenant = res; return true }), '客户已创建')
   if (ok) await reload()
 }
 
@@ -190,6 +323,7 @@ async function submit() {
   idem ||= crypto.randomUUID?.() ?? String(Date.now())
   const c = await run(() => api('/contracts', { method: 'POST', body: buildPayload(s), headers: { 'Idempotency-Key': idem } }))
   if (c) {
+    clearDraft()
     const ok = await run(() => api(`/contracts/${encodeURIComponent(c.contract_no)}/transitions`, { method: 'POST', body: { to: 'pending_sign' } }), `合同 ${c.contract_no} 已提交送审`)
     if (ok) { await router.push({ name: 'contract-detail', params: { no: c.contract_no } }); return }
     await router.push({ name: 'contract-detail', params: { no: c.contract_no } })
@@ -207,13 +341,15 @@ async function saveDraft() {
     tax_rate_id: s.billing.needInvoice ? s.billing.taxRateId : null,
     need_invoice: s.billing.needInvoice,
     tenant_id: s.tenant?.tenant_id,
+    agent_id: s.tenant?.source_agent_id ?? null,
     units: s.units,
     escalation_rate: s.escalationPct / 100,
     escalation_base: s.escalationBase,
     rent_concessions: s.chips.map((i) => CONCESSION_OPTIONS[Number(i)]?.c).filter(Boolean),
     quarterly_rent: s.quarterly, monthly_rent: s.quarterly > 0 ? +(s.quarterly / 3).toFixed(2) : 0,
+    contract_area: s.contractArea ?? null,
     prop_unit_price: s.propertyUnitPrice, prop_area: propertyArea(s), prop_price_month: propertyMonthly(s),
-    rent_free_mode: s.freeMode,
+    rent_free_mode: s.freeMode, prop_free_mode: s.propFreeMode,
     pay_terms: s.payTerms || '押三付三',
     deposit_months: s.depositMonths ?? 3,
     is_draft: true,
@@ -222,6 +358,7 @@ async function saveDraft() {
   for (const f of ALL_DATE_FIELDS) if (s.dates[f.key]) draftPayload[f.key] = s.dates[f.key]
   const c = await run(() => api('/contracts', { method: 'POST', body: draftPayload, headers: { 'Idempotency-Key': idem } }), '草稿已保存')
   if (c) {
+    clearDraft()
     await router.push({ name: 'contract-detail', params: { no: c.contract_no } })
   }
   submitting.value = false
@@ -232,7 +369,12 @@ async function saveDraft() {
   <div class="main">
     <div class="pagehead">
       <div><h1>新建合同</h1><div class="sub">依次确认合作主体、客户与房源，录入不含税租金 / 物业费与日期，系统结合免租期实时测算 NER 与让利率</div></div>
-      <div class="acts"><button class="btn btn-o" @click="router.push({ name: 'contracts' })">取消</button></div>
+      <div class="acts"><button class="btn btn-o" @click="cancel">取消</button></div>
+    </div>
+    <div v-if="restorable" class="card" style="border-color:var(--warn);margin-bottom:12px;padding:10px 14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <span style="color:var(--warn);font-weight:500">检测到上次未保存的填写（{{ new Date(restorable.savedAt).toLocaleString() }}），是否恢复？</span>
+      <button class="btn btn-p btn-s" @click="restoreDraft">恢复填写</button>
+      <button class="btn btn-o btn-s" @click="discardDraft">放弃</button>
     </div>
     <div class="steps">
       <div v-for="(n, i) in STEPS" :key="n" class="st" :class="{ cur: step === i + 1, done: step > i + 1 }" style="cursor:pointer" @click="step = i + 1">
@@ -331,6 +473,7 @@ async function saveDraft() {
           <span class="dt">法定代表人</span><span class="dv">{{ s.tenant.legal_rep || '—' }}</span><span></span>
           <span class="dt">准入结论</span><span class="dv">{{ s.tenant.kyc_status }}</span><span class="badge" :class="s.tenant.blacklist_flag ? 'b-bad' : (['未查','拒绝'].includes(s.tenant.kyc_status) ? 'b-warn' : 'b-ok')">{{ s.tenant.blacklist_flag ? '黑名单' : (['未查','拒绝'].includes(s.tenant.kyc_status) ? '未准入' : '可签约') }}</span>
           <span class="dt">主要联系人</span><span class="dv">{{ s.tenant.contact || '—' }} {{ s.tenant.phone }}</span><span></span>
+          <span class="dt">获客渠道 / 成交渠道</span><span class="dv">{{ s.tenant.source_channel || '—' }}<span v-if="s.tenant.source_agent_name"> · {{ s.tenant.source_agent_name }}（{{ s.tenant.source_agent_id }}）</span></span><span></span>
           <span class="dt">未收合计（不含税）</span><span class="dv mono">{{ fmtMoney(s.tenant.outstanding) }}</span><span></span>
         </div>
         <div v-else class="empty">点击左侧客户行选择</div>
@@ -366,26 +509,33 @@ async function saveDraft() {
       </div>
     </div>
 
-    <!-- 4 租期 -->
+    <!-- 4 日期 -->
     <div v-show="step === 4" class="card">
-      <h3>第 4 步 · 租期</h3>
-      <h4 style="margin:14px 0 8px;font-size:13px;color:var(--brand)">租期</h4>
+      <h3>第 4 步 · 日期</h3>
+      <h4 style="margin:14px 0 8px;font-size:13px;color:var(--brand)">合同期限</h4>
       <div class="f-grid" style="grid-template-columns:repeat(3,1fr)">
-        <div v-for="f in DATE_FIELDS" :key="f.key">
+        <div v-for="f in TERM_DATES" :key="f.key">
           <label>{{ f.label }}<span v-if="f.required" class="req">*</span></label>
-          <input v-model="s.dates[f.key]" type="date" @change="f.key === 'free_end' && onFreeEnd()" />
-        </div>
-        <div><label>免租性质 / 追回口径</label><input v-model="s.freeMode" placeholder="如：组合 · 按比例追回" /></div>
-      </div>
-      <div style="border-top:1px dashed var(--line);margin:14px 0 10px"></div>
-      <h4 style="margin:0 0 8px;font-size:13px;color:var(--brand)">物业</h4>
-      <div class="f-grid" style="grid-template-columns:repeat(2,1fr)">
-        <div v-for="f in PROP_DATE_FIELDS" :key="f.key">
-          <label>{{ f.label }}</label>
           <input v-model="s.dates[f.key]" type="date" />
         </div>
       </div>
-      <div style="font-size:11.5px;color:#8a96ad;margin-top:10px">填写免租期止后，起租日自动取次日；物业起算日默认跟随租期生效日，物业到期日默认跟随租期到期日，手动修改后保留自定义值。日期链由服务端在提交时校验。</div>
+      <div style="border-top:1px dashed var(--line);margin:14px 0 10px"></div>
+      <h4 style="margin:0 0 8px;font-size:13px;color:var(--brand)">租赁期限</h4>
+      <div class="f-grid" style="grid-template-columns:repeat(3,1fr)">
+        <div v-for="f in LEASE_DATES" :key="f.key">
+          <label>{{ f.label }}<span v-if="f.required" class="req">*</span></label>
+          <input v-model="s.dates[f.key]" type="date" @change="f.key === 'free_end' && onFreeEnd()" />
+        </div>
+      </div>
+      <div style="border-top:1px dashed var(--line);margin:14px 0 10px"></div>
+      <h4 style="margin:0 0 8px;font-size:13px;color:var(--brand)">物业期限</h4>
+      <div class="f-grid" style="grid-template-columns:repeat(3,1fr)">
+        <div v-for="f in PROP_TERM_DATES" :key="f.key">
+          <label>{{ f.label }}<span v-if="f.required" class="req">*</span></label>
+          <input v-model="s.dates[f.key]" type="date" />
+        </div>
+      </div>
+      <div style="font-size:11.5px;color:#8a96ad;margin-top:10px">填写免租日止后，起租日自动取次日；物业起算日为必填，默认跟随生效日，手动修改后保留自定义值。其余日期仍在合同详情中保留，日期链由服务端在提交时校验。</div>
     </div>
 
     <!-- 5 租金与优惠 -->
@@ -395,9 +545,16 @@ async function saveDraft() {
         <h4 style="margin:14px 0 8px;font-size:13px;color:var(--brand)">租金</h4>
         <div class="f-grid">
           <div><label>季度租金（元/季，不含税）<span class="req">*</span></label><input v-model="quarterlyText" inputmode="decimal" placeholder="如 114062.5" /></div>
-          <div><label>计租面积（㎡）</label><input :value="fmtArea(totalArea(s))" readonly /></div>
+          <div><label>计租面积（㎡，房源带入不可修改）</label><input :value="fmtArea(totalArea(s))" readonly /></div>
+          <div><label>合同面积（㎡）</label><input v-model="contractAreaText" inputmode="decimal" placeholder="手动输入，如 168" /></div>
           <div><label>每年递增（%）</label><input v-model.number="s.escalationPct" inputmode="decimal" placeholder="如 5" /></div>
           <div><label>递增基数</label><select v-model="s.escalationBase"><option>上一年度租金</option><option>首年租金</option></select></div>
+          <div><label>免租期 X（按第 4 步免租期日期自动计算）</label><input :value="rentXLabel" readonly /></div>
+          <div><label>免租处理方式（字典维护）</label>
+            <select v-model="s.freeMode">
+              <option v-for="m in activeFreeModes" :key="m.code" :value="m.code">{{ m.label }}</option>
+            </select>
+          </div>
           <div class="full">
             <label>付款方式 / 押金<span class="req">*</span></label>
             <div style="display:flex;gap:10px;align-items:center;margin-top:6px">
@@ -413,15 +570,26 @@ async function saveDraft() {
         <div style="border-top:1px dashed var(--line);margin:14px 0 10px"></div>
         <h4 style="margin:0 0 8px;font-size:13px;color:var(--brand)">物业费</h4>
         <div class="f-grid">
-          <div><label>物业单价（元/㎡·月，不含税）</label><input v-model.number="s.propertyUnitPrice" inputmode="decimal" placeholder="如 5.5" /></div>
+          <div><label>物业费（元/㎡·月，不含税）</label><input v-model.number="s.propertyUnitPrice" inputmode="decimal" placeholder="默认 8" /></div>
           <div>
             <label>计算面积（㎡）</label>
-            <div style="display:flex;gap:6px;align-items:center">
-              <input v-model="propertyAreaText" inputmode="decimal" :placeholder="totalArea(s) ? String(totalArea(s)) : ''" />
-              <span class="lnk" style="white-space:nowrap;font-size:12px;font-weight:400" @click="useRentArea">同计租面积</span>
-            </div>
+            <input v-model="propertyAreaText" inputmode="decimal" :placeholder="s.contractArea ? String(s.contractArea) : ''" />
+            <div style="font-size:11.5px;color:#8a96ad;margin-top:4px">默认与合同面积一致，可手动修改。</div>
           </div>
           <div><label>月物业费（不含税，自动计算）</label><input :value="fmtMoney(propertyMonthly(s))" readonly /></div>
+          <div><label>免租期 X（= 生效日 − 物业起算日）</label><input :value="propXLabel" readonly /></div>
+          <div><label>免租处理方式（与租金独立）</label>
+            <select v-model="s.propFreeMode">
+              <option v-for="m in activeFreeModes" :key="m.code" :value="m.code">{{ m.label }}</option>
+            </select>
+          </div>
+        </div>
+        <div style="border-top:1px dashed var(--line);margin:14px 0 10px"></div>
+        <h4 style="margin:0 0 8px;font-size:13px;color:var(--brand)">应收计划</h4>
+        <div style="font-size:11.5px;color:#5b6673;line-height:1.75;background:#f7f9fc;border-radius:8px;padding:9px 12px">
+          租金应收：第 4 步「生效日 ~ 到期日」，按 <b>{{ rentXLabel }}</b> · {{ rentModeLabel }} 生成期次；
+          物业费应收：第 4 步「物业起算日 ~ 物业到期日」，按 <b>{{ propXLabel }}</b> · {{ propModeLabel }} 独立生成期次。
+          X 按日历月展示、按天计算；「前 / 后 X 不付」将对应期次金额置 0，「平摊到每个月」把减免额摊到各期。生成收款计划在合同详情执行。
         </div>
         <div style="border-top:1px dashed var(--line);margin:14px 0 10px"></div>
         <h4 style="margin:0 0 8px;font-size:13px;color:var(--brand)">优惠方式</h4>
@@ -439,7 +607,14 @@ async function saveDraft() {
       </div>
       <div class="calc">
         <h3 style="margin-top:0">实时测算</h3>
-        <template v-if="quote">
+        <div style="font-size:11.5px;color:#8a96ad;margin-bottom:8px;line-height:1.6">齐备条件：生效日 · 到期日 · 起租日 · 起算日 · 季度租金 · 合同面积 · 物业费 · 计算面积</div>
+        <template v-if="quoteErrors.length">
+          <div class="empty" style="color:var(--warn)">请先补齐以下必填项，齐备后自动测算：</div>
+          <div style="font-size:12.5px;line-height:2.2">
+            <div v-for="e in quoteErrors" :key="e"><span class="badge b-bad">✕</span> {{ e }}</div>
+          </div>
+        </template>
+        <template v-else-if="quote">
           <div class="row"><span>月租金（不含税）</span><b class="mono">{{ fmtMoney(quote.monthly_rent) }}</b></div>
           <div class="row"><span>月物业费（不含税）</span><span class="mono">{{ fmtMoney(quote.prop_monthly) }}</span></div>
           <div style="border-top:1px dashed var(--line);margin:9px 0"></div>
@@ -458,7 +633,7 @@ async function saveDraft() {
           <div style="font-size:11.5px;color:#8a96ad;margin-bottom:4px">分年租金应收（不含税）</div>
           <div v-for="y in quote.yearly" :key="y.year" class="row"><span>第 {{ y.year }} 年</span><span class="mono">{{ fmtMoney(y.gross) }}</span></div>
         </template>
-        <div v-else class="empty">选好房号、填写起租日 / 到期日与季度租金后自动测算；物业费与免租期会自动计入</div>
+        <div v-else class="empty">必填项齐备，正在测算；物业费与免租期会自动计入</div>
       </div>
     </div>
 
@@ -470,11 +645,15 @@ async function saveDraft() {
           <span class="dt">合作主体 / 收款账号</span><span class="dv">{{ selectedEntity?.legal_entity || '—' }} · {{ (entityAccounts.find((a: Any) => a.id === s.billing.accountId)?.account_no) || '—' }}</span><span></span>
           <span class="dt">适用税率 / 是否开票</span><span class="dv">{{ selectedTaxPoint ? `${selectedTaxPoint}%` : '0%' }} · {{ s.billing.needInvoice ? '是' : '否' }}</span><span></span>
           <span class="dt">客户</span><span class="dv">{{ s.tenant ? `${s.tenant.name}（${s.tenant.tenant_id} · ${s.tenant.credit_level} 级）` : '—' }}</span><span></span>
-          <span class="dt">房号</span><span class="dv mono">{{ s.units.map((u) => u.unit_id).join('、') || '—' }} · {{ fmtArea(totalArea(s)) }} ㎡</span><span></span>
+          <span class="dt">成交渠道</span><span class="dv">{{ s.tenant?.source_agent_name ? `${s.tenant.source_agent_name}（${s.tenant.source_agent_id}）` : '直客（不计佣）' }}</span><span></span>
+          <span class="dt">房号</span><span class="dv mono">{{ s.units.map((u) => u.unit_id).join('、') || '—' }}</span><span></span>
+          <span class="dt">合同面积 / 计租面积（㎡）</span><span class="dv mono">{{ s.contractArea ? fmtArea(s.contractArea) : '—' }} / {{ fmtArea(totalArea(s)) }}</span><span></span>
           <span class="dt">租期</span><span class="dv mono">{{ s.dates.rent_start || '—' }} ~ {{ s.dates.end_date || '—' }}</span><span></span>
           <span class="dt">免租期</span><span class="dv mono">{{ s.dates.free_start || '—' }} ~ {{ s.dates.free_end || '—' }}</span><span></span>
           <span class="dt">物业期间</span><span class="dv mono">{{ s.dates.prop_start_date || '—' }} ~ {{ s.dates.prop_end_date || s.dates.end_date || '—' }}</span><span></span>
-          <span class="dt">物业单价 / 计算面积</span><span class="dv mono">{{ s.propertyUnitPrice ? `${fmtMoney(s.propertyUnitPrice)} 元/㎡·月` : '—' }} · {{ fmtArea(propertyArea(s)) }} ㎡（月费 {{ fmtMoney(propertyMonthly(s)) }}）</span><span></span>
+          <span class="dt">物业费 / 计算面积</span><span class="dv mono">{{ s.propertyUnitPrice ? `${fmtMoney(s.propertyUnitPrice)} 元/㎡·月` : '—' }} · {{ fmtArea(propertyArea(s)) }} ㎡（月费 {{ fmtMoney(propertyMonthly(s)) }}）</span><span></span>
+          <span class="dt">租金免租</span><span class="dv mono">{{ rentXLabel }} · {{ rentModeLabel }}</span><span></span>
+          <span class="dt">物业免租</span><span class="dv mono">{{ propXLabel }} · {{ propModeLabel }}</span><span></span>
           <span class="dt">递增 / 优惠</span><span class="dv mono">{{ s.escalationPct ? `每年 ${s.escalationPct}%（${s.escalationBase}）` : '无递增' }} · {{ s.chips.map((i) => CONCESSION_OPTIONS[Number(i)].label).join('、') || '无优惠' }}</span><span></span>
           <span class="dt">月租金 / 月物业费（不含税）</span><span class="dv mono">{{ quote ? `${fmtMoney(quote.monthly_rent)} / ${fmtMoney(quote.prop_monthly)}` : '—' }}</span><span></span>
           <span class="dt">全周期应收 / 折后合计（不含税）</span><span class="dv mono">{{ quote ? `${fmtMoney(quote.total_receivable)} / ${fmtMoney(quote.net_total)}` : '—' }}</span><span></span>

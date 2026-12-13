@@ -38,3 +38,17 @@ export function validatePay(amount: number, picked: PayBill[]): string | null {
   if (amount > cap) return `收款金额超过所选账单未收合计（${fmtMoney(cap)}）`
   return null
 }
+
+/** 全额 / 部分核销模式校验：全额必须覆盖全部未收，部分必须小于全部未收。 */
+export function validateWriteOff(amount: number, picked: PayBill[], mode: 'full' | 'partial'): string | null {
+  const base = validatePay(amount, picked)
+  if (base) return base
+  const cap = Math.round(picked.reduce((a, b) => a + b.outstanding, 0) * 100) / 100
+  if (mode === 'full' && Math.abs(amount - cap) > 0.004) {
+    return `全额核销金额须等于所选账单未收合计（${fmtMoney(cap)}）`
+  }
+  if (mode === 'partial' && cap - amount <= 0.004) {
+    return `部分核销金额须小于未收合计（${fmtMoney(cap)}）`
+  }
+  return null
+}

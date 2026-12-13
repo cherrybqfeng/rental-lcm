@@ -14,6 +14,7 @@ interface Nav { name: string; label: string; perm?: string }
 const NAV: Nav[] = [
   { name: 'overview', label: '概览' }, { name: 'contracts', label: '合同', perm: 'contract.view' }, { name: 'matrix', label: '房源', perm: 'unit.view' },
   { name: 'tenants', label: '客户', perm: 'contract.view' }, { name: 'ledger', label: '应收台账', perm: 'receivable.manage' },
+  { name: 'payables', label: '应付台账', perm: 'receivable.manage' },
   { name: 'agents', label: '中介', perm: 'receivable.manage' }, { name: 'commissions', label: '佣金', perm: 'receivable.manage' },
   { name: 'exits', label: '退租', perm: 'exit.manage' }, { name: 'reminders', label: '提醒', perm: 'contract.view' },
   { name: 'master-data', label: '基础数据', perm: 'master.manage' }, { name: 'admin', label: '系统管理', perm: 'user.view' },

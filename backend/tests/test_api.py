@@ -12,6 +12,7 @@ from apps.lcm.models import Contract, Receivable, Unit
 def contract_payload(t, units):
     return {"tenant_id": t.tenant_id, "units": [{"unit_id": units[0].unit_id, "rent_area": 168}],
             "sign_date": "2025-02-18", "effective_date": "2025-02-25", "delivery_date": "2025-02-26",
+            "prop_start_date": "2025-02-25",  # 前端默认带出生效日；后端按必填校验
             "free_start": "2025-02-26", "free_end": "2025-02-28", "rent_start": "2025-03-01",
             "end_date": "2028-02-28", "price_day": "2.5", "escalation_rate": "0.05", "pay_terms": "押三付三",
             "deposit_months": 3}
@@ -150,6 +151,25 @@ def test_payment_plan_free_modes(client_for, seed_units):
     assert admin.post(f"/api/v1/contracts/{no}/payment-plan", {"free_mode": "exclude"}, format="json").status_code == 422
 
 
+def test_contract_area_manual_and_rent_area_from_units(client_for, seed_units):
+    """合同面积手动录入；计租面积由房源汇总，不受合同面积影响。"""
+    admin = client_for("系统管理员", "adm_area")
+    units, t = seed_units
+    p = contract_payload(t, units)
+    p["contract_area"] = "165.5"
+    r = admin.post("/api/v1/contracts", p, format="json")
+    assert r.status_code == 201, r.content
+    no = r.data["contract_no"]
+    d = admin.get(f"/api/v1/contracts/{no}").data
+    assert d["contract_area"] == 165.5
+    assert d["area"] == 168
+    u = admin.patch(f"/api/v1/contracts/{no}", {"contract_area": "170"}, format="json")
+    assert u.status_code == 200
+    d = admin.get(f"/api/v1/contracts/{no}").data
+    assert d["contract_area"] == 170 and d["area"] == 168
+    assert admin.patch(f"/api/v1/contracts/{no}", {"contract_area": "-1"}, format="json").status_code == 422
+
+
 def test_date_chain_validation(client_for, seed_units):
     admin = client_for("系统管理员", "adm")
     units, t = seed_units
@@ -160,7 +180,7 @@ def test_date_chain_validation(client_for, seed_units):
 
 
 def test_property_dates_default_to_lease_end(client_for, seed_units):
-    """新建合同可保存物业日期；起算日缺省 = 租期生效日，到期日缺省 = 租期到期日。"""
+    """物业起算日必填（前端默认带生效日）；到期日缺省 = 租期到期日。"""
     admin = client_for("系统管理员", "adm_prop")
     units, t = seed_units
     p = contract_payload(t, units)
@@ -175,17 +195,17 @@ def test_property_dates_default_to_lease_end(client_for, seed_units):
     r2 = admin.post("/api/v1/contracts", p2, format="json")
     assert r2.status_code == 201 and r2.data["prop_end_date"] == "2028-01-31"
 
-    p3 = contract_payload(t, units)  # 未传物业日期：起算日取生效日，到期日取租期到期日
+    p3 = contract_payload(t, units)
+    p3.pop("prop_start_date")
     r3 = admin.post("/api/v1/contracts", p3, format="json")
-    assert r3.status_code == 201, r3.content
-    assert r3.data["prop_start_date"] == "2025-02-25"
-    assert r3.data["prop_end_date"] == "2028-02-28"
+    assert r3.status_code == 422
+    assert any(d["field"] == "prop_start_date" for d in r3.data["details"])
 
     p4 = contract_payload(t, units)
-    p4.pop("effective_date")  # 生效日为空时不退到起租日，物业起算日留空
+    p4.pop("effective_date")  # 生效日可空，但起算日已显式带出仍须保留
     r4 = admin.post("/api/v1/contracts", p4, format="json")
     assert r4.status_code == 201, r4.content
-    assert r4.data["prop_start_date"] is None
+    assert r4.data["prop_start_date"] == "2025-02-25"
 
 
 def test_blacklist_and_kyc_block_contract(client_for, seed_units):
@@ -275,6 +295,9 @@ def test_commission_one_per_fee_and_reverse(client_for, seed_units):
     units, t = seed_units
     ag = Agent.objects.create(agent_id="A-2026-01", agent="XX代理",
                               fee_months="2.00", fee_renew_pct="50.00", fee_gap_days=180)
+    # 成交渠道来自客户「获客渠道」绑定；仅此关联合同可计提
+    t.source_channel, t.source_agent = "中介", ag
+    t.save(update_fields=["source_channel", "source_agent"])
     p = contract_payload(t, units)
     p["agent_id"] = ag.agent_id
     no = admin.post("/api/v1/contracts", p, format="json").data["contract_no"]
@@ -300,6 +323,76 @@ def test_commission_one_per_fee_and_reverse(client_for, seed_units):
     assert admin.post("/api/v1/commissions", {"contract_id": no, "fee_type": "中介费"}, format="json").status_code == 409  # 一单一费
     assert admin.post(f"/api/v1/commissions/{sn}/settle", {"amount": 1}, format="json").status_code == 409  # 须先确认
     assert admin.post(f"/api/v1/commissions/{sn}/confirm").status_code == 200
+
+    # 佣金确认后进入应付台账，核销在台账完成；未确认不可核销
+    ledger = admin.get("/api/v1/payables").data
+    row = next(x for x in ledger["items"] if x["settle_no"] == sn)
+    assert row["payable_status"] == "待核销" and row["outstanding"] == amount_before
+    assert ledger["totals"]["outstanding"] >= amount_before
+    assert admin.post(f"/api/v1/payables/{sn}/write-off", {"amount": amount_before + 1}, format="json").status_code == 422
+    # 全额 / 部分模式校验：全额须覆盖未核销余额，部分须小于余额
+    assert admin.post(f"/api/v1/payables/{sn}/write-off", {"amount": 1, "mode": "full"}, format="json").status_code == 422
+    assert admin.post(f"/api/v1/payables/{sn}/write-off", {"amount": amount_before, "mode": "partial"}, format="json").status_code == 422
+    assert admin.post(f"/api/v1/payables/{sn}/write-off", {"amount": 1, "mode": "bad"}, format="json").status_code == 422
+
+    part = admin.post(f"/api/v1/payables/{sn}/write-off",
+                      {"amount": 1, "mode": "partial", "paid_date": "2026-12-13", "voucher": "PAY-1"}, format="json")
+    assert part.status_code == 200 and part.data["payable_status"] == "部分核销" and part.data["paid"] == 1
+    assert admin.post(f"/api/v1/payables/{sn}/write-off", {"amount": amount_before}, format="json").status_code == 422
+    full = admin.post(f"/api/v1/payables/{sn}/write-off",
+                      {"amount": amount_before - 1, "mode": "full"}, format="json")
+    assert full.status_code == 200 and full.data["payable_status"] == "已核销" and full.data["outstanding"] == 0
+    assert admin.post(f"/api/v1/payables/{sn}/write-off", {"amount": 1}, format="json").status_code == 409  # 已结清
+
+    from apps.lcm.models import CommissionPayment
+    payments = list(CommissionPayment.objects.filter(commission__settle_no=sn).order_by("id"))
+    assert len(payments) == 2 and payments[0].voucher_no == "PAY-1"
+    assert admin.post(f"/api/v1/payable-payments/{payments[0].id}/reverse", {}, format="json").status_code == 422
+    rev = admin.post(f"/api/v1/payable-payments/{payments[0].id}/reverse", {"reason": "重复付款"}, format="json")
+    assert rev.status_code == 201 and rev.data["paid"] == amount_before - 1
+    assert CommissionPayment.objects.filter(reverses=payments[0]).count() == 1
+    filtered = admin.get("/api/v1/payables", {"status": "部分核销", "keyword": sn}).data
+    assert any(x["settle_no"] == sn for x in filtered["items"])
+
+
+def test_commission_requires_source_agent_link(client_for, seed_units):
+    from apps.lcm.models import Agent, Tenant
+
+    admin = client_for("系统管理员", "adm_link")
+    units, t = seed_units
+    ag = Agent.objects.create(agent_id="A-2026-02", agent="关联代理", fee_months="1.50", fee_renew_pct="50", fee_gap_days=90)
+
+    # 客户档案：获客渠道=中介 必须绑定具体中介；其它渠道禁止绑定
+    r = admin.post("/api/v1/tenants", {"name": "关联客户", "tenant_type": "公司", "credit_code": "91310000MA1K00099Z",
+                                       "kyc_status": "通过", "source_channel": "中介", "source_agent_id": ag.agent_id}, format="json")
+    assert r.status_code == 201 and r.data["source_agent_id"] == ag.agent_id and r.data["source_agent_name"] == "关联代理"
+    bad = admin.post("/api/v1/tenants", {"name": "错误绑定客户", "tenant_type": "公司", "credit_code": "91310000MA1K00098Y",
+                                          "source_channel": "直客", "source_agent_id": ag.agent_id}, format="json")
+    assert bad.status_code == 422
+    tid = r.data["tenant_id"]
+    assert admin.patch(f"/api/v1/tenants/{tid}", {"source_channel": "直客", "source_agent_id": ag.agent_id}, format="json").status_code == 422
+    cleared = admin.patch(f"/api/v1/tenants/{tid}", {"source_channel": "直客", "source_agent_id": ""}, format="json")
+    assert cleared.status_code == 200 and cleared.data["source_agent_id"] is None
+    rebind = admin.patch(f"/api/v1/tenants/{tid}", {"source_channel": "中介", "source_agent_id": ag.agent_id}, format="json")
+    assert rebind.status_code == 200 and rebind.data["source_agent_id"] == ag.agent_id
+
+    # 新建合同自动带入成交渠道，列表标记为可计提
+    bound_tenant = Tenant.objects.get(tenant_id=r.data["tenant_id"])
+    no = admin.post("/api/v1/contracts", contract_payload(bound_tenant, units), format="json").data["contract_no"]
+    detail = admin.get(f"/api/v1/contracts/{no}").data
+    assert detail["agent_id"] == ag.agent_id and detail["agent_name"] == "关联代理"
+    assert admin.post(f"/api/v1/contracts/{no}/transitions", {"to": "pending_sign"}, format="json").status_code == 200
+    rows = admin.get("/api/v1/contracts?page_size=200").data["items"]
+    assert next(x for x in rows if x["contract_no"] == no)["commission_eligible"] is True
+    assert admin.post("/api/v1/commissions", {"contract_id": no, "fee_type": "中介费"}, format="json").status_code == 201
+
+    # API 可建带中介但未绑定获客渠道的历史合同，但佣金不可计提
+    p2 = contract_payload(t, [units[1]])
+    p2["agent_id"] = ag.agent_id
+    no2 = admin.post("/api/v1/contracts", p2, format="json").data["contract_no"]
+    rows = admin.get("/api/v1/contracts?page_size=200").data["items"]
+    assert next(x for x in rows if x["contract_no"] == no2)["commission_eligible"] is False
+    assert admin.post("/api/v1/commissions", {"contract_id": no2, "fee_type": "中介费"}, format="json").status_code == 422
 
 
 # ── 审计 ──
@@ -669,3 +762,41 @@ def test_prune_audit_only_removes_login_logs(client_for):
                   .order_by("-log_id").values_list("log_id", flat=True).first())
     assert last_after != last_before
     assert int(last_after.rsplit("-", 1)[1]) == int(last_before.rsplit("-", 1)[1]) + 1
+
+
+def test_free_modes_dict_and_plan_wiring(client_for, seed_units):
+    """免租方式字典随迁移内置、可维护文案启停；合同落库 X 与方式，计划按算法生成期次。"""
+    admin = client_for("系统管理员", "adm_free_mode")
+    rows = admin.get("/api/v1/free-modes").data["items"]
+    assert {r["code"] for r in rows} == {"front_zero", "back_zero", "spread"}
+    assert all(r["algorithm"] in ("front_zero", "back_zero", "spread") for r in rows)
+
+    row = next(r for r in rows if r["code"] == "front_zero")
+    r = admin.put("/api/v1/free-modes", {"id": row["id"], "label": "前段免租（改）",
+                                         "description": "自定义说明", "reason": "文案调整"}, format="json")
+    assert r.status_code == 200 and r.data["label"] == "前段免租（改）"
+    assert r.data["algorithm"] == "front_zero"  # 算法内置不可改
+    assert admin.put("/api/v1/free-modes", {"id": row["id"], "algorithm": "spread"}, format="json").data["algorithm"] == "front_zero"
+
+    from apps.lcm.models import FreeModeDict
+    FreeModeDict.objects.filter(code="front_zero").update(label="前X天/月不付")  # 还原，避免影响其他测试
+
+    units, t = seed_units
+    p = contract_payload(t, units)
+    p.update({"rent_free_mode": "back_zero", "prop_free_mode": "spread",
+              "prop_start_date": "2025-02-01", "effective_date": "2025-02-25"})
+    no = admin.post("/api/v1/contracts", p, format="json").data["contract_no"]
+    c = Contract.objects.get(contract_no=no)
+    assert c.rent_free_days > 0 and c.rent_free_mode == "back_zero"
+    assert c.prop_free_days == 24 and c.prop_free_mode == "spread"
+    detail = admin.get(f"/api/v1/contracts/{no}").data
+    assert detail["prop_free_days"] == 24 and detail["rent_free_days"] == c.rent_free_days
+
+    admin.post(f"/api/v1/contracts/{no}/transitions", {"to": "signed"}, format="json")
+    admin.post(f"/api/v1/contracts/{no}/transitions", {"to": "leasing"}, format="json")
+    plan = admin.post(f"/api/v1/contracts/{no}/payment-plan", {}, format="json")
+    assert plan.status_code == 201, plan.content
+    rent_bills = [x for x in plan.data["items"] if x["cat"] == "房租"]
+    prop_bills = [x for x in plan.data["items"] if x["cat"] == "物业费"]
+    assert any(x["amount"] == 0 for x in rent_bills)  # 后段不付：末期置零
+    assert all(x["amount"] > 0 for x in prop_bills)   # 平摊：物业费各期均 > 0

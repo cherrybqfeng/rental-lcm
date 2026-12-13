@@ -14,6 +14,7 @@ export const routes = [
   { path: '/matrix', name: 'matrix', component: () => import('./pages/Matrix.vue') },
   { path: '/tenants', name: 'tenants', component: () => import('./pages/Tenants.vue') },
   { path: '/ledger', name: 'ledger', component: () => import('./pages/Ledger.vue') },
+  { path: '/payables', name: 'payables', component: () => import('./pages/Payables.vue') },
   { path: '/agents', name: 'agents', component: () => import('./pages/Agents.vue') },
   { path: '/commissions', name: 'commissions', component: () => import('./pages/Commissions.vue') },
   { path: '/exits', name: 'exits', component: () => import('./pages/Exits.vue') },

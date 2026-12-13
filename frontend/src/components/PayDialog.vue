@@ -4,11 +4,11 @@ import { computed, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
 import { errMsg } from '../composables/usePage'
 import { toast } from '../stores/dialog'
-import { allocate, parseAmount, validatePay, type PayBill } from '../lib/payments'
+import { allocate, parseAmount, validateWriteOff, type PayBill } from '../lib/payments'
 import { fmtMoney, todayLocal } from '../lib/format'
 import { isDate } from '../lib/forms'
 
-const props = defineProps<{ bills: PayBill[]; preselect?: string }>()
+const props = defineProps<{ bills: PayBill[]; preselect?: string; mode?: 'full' | 'partial' }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'saved'): void }>()
 
 const search = ref('')
@@ -16,21 +16,29 @@ const selected = reactive(new Set<string>(props.preselect ? [props.preselect] : 
 const pending = computed(() => props.bills.filter((b) => b.outstanding > 0))
 const list = computed(() => pending.value.filter((b) => !search.value.trim() || `${b.contract_id} ${b.tenant}`.toLowerCase().includes(search.value.trim().toLowerCase())))
 const picked = computed(() => pending.value.filter((b) => selected.has(b.bill_no)))
+const cap = computed(() => Math.round(picked.value.reduce((a, b) => a + b.outstanding, 0) * 100) / 100)
+const mode = ref<'full' | 'partial'>(props.mode ?? 'partial')
 
 const f = reactive({ date: todayLocal(), amount: '', method: '银行转账', voucher: '', check: '', remark: '' })
-const preBill = props.preselect ? props.bills.find((b) => b.bill_no === props.preselect) : undefined
-if (preBill) f.amount = preBill.outstanding.toFixed(2)
+if (props.preselect && mode.value === 'full') f.amount = cap.value.toFixed(2)
 
 const amount = computed(() => parseAmount(f.amount))
 const plan = computed(() => allocate(amount.value, picked.value))
 const busy = ref(false)
 const keys: Record<string, string> = {}
-watch(() => [amount.value, [...selected].join(',')], () => Object.keys(keys).forEach((k) => delete keys[k]))
+watch([mode, () => amount.value, () => [...selected].join(',')], () => {
+  if (mode.value === 'full') f.amount = cap.value.toFixed(2)
+  Object.keys(keys).forEach((k) => delete keys[k])
+})
 
+function setMode(m: 'full' | 'partial') {
+  mode.value = m
+  f.amount = m === 'full' ? cap.value.toFixed(2) : ''
+}
 function toggle(no: string) { selected.has(no) ? selected.delete(no) : selected.add(no) }
 
 async function save(more: boolean) {
-  const err = validatePay(amount.value, picked.value)
+  const err = validateWriteOff(amount.value, picked.value, mode.value)
   if (err) return toast(err)
   if (!isDate(f.date)) return toast('收款日期格式须为 YYYY-MM-DD')
   if (f.method === '支票' && !f.check.trim()) return toast('支票方式须填写票据号码')
@@ -55,7 +63,7 @@ async function save(more: boolean) {
   }
   busy.value = false
   emit('saved')
-  toast(`✓ 已登记 ${fmtMoney(amount.value)}，核销 ${todo.length} 张账单`)
+  toast(`✓ 已${mode.value === 'full' ? '全额' : '部分'}核销 ${fmtMoney(amount.value)}，涉及 ${todo.length} 张账单`)
   if (more) { f.amount = ''; f.voucher = ''; f.remark = ''; selected.clear() } else emit('close')
 }
 </script>
@@ -81,17 +89,22 @@ async function save(more: boolean) {
                 </label>
                 <div class="bm">应收 {{ fmtMoney(b.amount) }} · 未收 {{ fmtMoney(b.outstanding) }} ·
                   <span v-if="b.bill_status === 'overdue'" style="color:var(--bad)">逾期 {{ b.overdue_days }} 天</span>
-                  <template v-else>{{ b.bill_status === 'partial' ? '部分核销' : '待收' }}</template>
+                  <template v-else>{{ b.bill_status === 'partial' ? '部分核销' : '待核销' }}</template>
                 </div>
               </div>
               <div v-if="!list.length" class="empty">没有待核销的账单</div>
             </div>
           </div>
           <div>
-            <div class="f-sec"><span class="no">2</span>收款信息</div>
+            <div class="f-sec"><span class="no">2</span>核销方式与收款信息</div>
+            <div style="margin-bottom:10px">
+              <button type="button" class="btn btn-s" :class="mode === 'full' ? 'btn-p' : 'btn-o'" @click="setMode('full')">全额核销</button>
+              <button type="button" class="btn btn-s" :class="mode === 'partial' ? 'btn-p' : 'btn-o'" style="margin-left:6px" @click="setMode('partial')">部分核销</button>
+              <span style="font-size:11.5px;color:#8a96ad;margin-left:8px">{{ mode === 'full' ? '金额自动取所选账单未收合计，不可修改' : '金额须大于 0 且小于所选账单未收合计' }}</span>
+            </div>
             <div class="f-grid" style="grid-template-columns:1fr 1fr">
               <div><label>收款日期<span class="req">*</span></label><input v-model="f.date" /></div>
-              <div><label>收款金额（元，不含税）<span class="req">*</span></label><input v-model="f.amount" inputmode="decimal" /></div>
+              <div><label>收款金额（元，不含税）<span class="req">*</span></label><input v-model="f.amount" inputmode="decimal" :disabled="mode === 'full'" /></div>
               <div><label>收款方式<span class="req">*</span></label>
                 <select v-model="f.method"><option>银行转账</option><option>支票</option><option>微信支付</option><option>支付宝</option><option>现金</option><option>银行代扣</option></select></div>
               <div><label>银行流水号 / 凭证号</label><input v-model="f.voucher" placeholder="如 2026102300xxxx" /></div>
@@ -106,7 +119,7 @@ async function save(more: boolean) {
                   <td class="mono">{{ a.bill.contract_id }} {{ a.bill.cat }} {{ a.bill.period_from ?? a.bill.due_date }}</td>
                   <td class="num">{{ fmtMoney(a.bill.outstanding) }}</td>
                   <td class="num" style="color:var(--ok)">{{ fmtMoney(a.amount) }}</td>
-                  <td><span class="badge" :class="a.amount >= a.bill.outstanding - 0.004 ? 'b-ok' : a.amount > 0 ? 'b-warn' : 'b-gray'">{{ a.amount >= a.bill.outstanding - 0.004 ? '已核销' : a.amount > 0 ? '部分核销' : '未分配' }}</span></td>
+                  <td><span class="badge" :class="a.amount >= a.bill.outstanding - 0.004 ? 'b-ok' : a.amount > 0 ? 'b-warn' : 'b-gray'">{{ a.amount >= a.bill.outstanding - 0.004 ? '全额核销' : a.amount > 0 ? '部分核销' : '待核销' }}</span></td>
                 </tr>
                 <tr v-if="!plan.length"><td colspan="4" class="empty">未选择账单</td></tr>
               </tbody>

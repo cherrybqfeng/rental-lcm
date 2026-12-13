@@ -24,17 +24,27 @@ const MASTER = {
     { id: 1, code: '押一付一', deposit_months: 1, cycle_months: 1, description: '月付', is_active: true, sort_order: 1 },
     { id: 2, code: '押三付三', deposit_months: 3, cycle_months: 3, description: '季付', is_active: true, sort_order: 2 },
   ] }),
+  'GET /free-modes': () => ({ items: [
+    { id: 1, code: 'front_zero', label: '前X天/月不付', algorithm: 'front_zero', description: '', is_active: true, sort_order: 1 },
+    { id: 2, code: 'back_zero', label: '最后X天/月不付', algorithm: 'back_zero', description: '', is_active: true, sort_order: 2 },
+    { id: 3, code: 'spread', label: '平摊到每个月', algorithm: 'spread', description: '', is_active: true, sort_order: 3 },
+  ] }),
+  'GET /contract-templates': () => ({ items: [], total: 0 }),
+  'GET /contract-templates/fields': () => ({ items: [
+    { table: 'contract', fields: ['contract_no', 'tenant_id', 'rent_start'] },
+    { table: 'tenant', fields: ['name', 'credit_code'] },
+  ] }),
 }
 const adminPerms = ['contract.view:full', 'receivable.manage:full', 'admin.manage:full', 'user.view:full', 'reminder.rule_manage:full', 'master.manage:full']
 
 describe('基础数据维护页', () => {
-  it('四页签列出主体 / 脱敏账号 / 税率 / 付款方式；不再有数据字典', async () => {
+  it('六页签列出主体 / 脱敏账号 / 税率 / 付款方式 / 免租处理方式 / 合同模板；不再有数据字典', async () => {
     const calls = mockApi({ ...MASTER,
       'GET /auth/me': () => ME(adminPerms), 'GET /reminders': () => ({ items: [], unread: 0 }),
       'POST /pay-terms': () => ({ id: 3 }), 'PUT /pay-terms': () => ({}) })
     const { w } = await mountApp('/master-data')
     expect(w.find('h1').text()).toBe('基础数据')
-    expect(w.findAll('.tabs .t').map((t) => t.text())).toEqual(['合作主体', '收款账号', '税率字典', '付款方式'])
+    expect(w.findAll('.tabs .t').map((t) => t.text())).toEqual(['合作主体', '收款账号', '税率字典', '付款方式', '免租处理方式', '合同模板'])
     expect(calls.some((c) => c.path.startsWith('/dict-'))).toBe(false)
     expect(w.text()).toContain('甲方置业')
     expect(w.text()).not.toContain('6222021234567890')
@@ -75,7 +85,46 @@ describe('基础数据维护页', () => {
     mount(DialogHost, { attachTo: document.body }); await settle()
   })
 
-  it('master.manage 只读角色可查看四页签，但不出现新增 / 编辑 / 停用入口', async () => {
+  it('合同模板页：版本列表 / 占位符白名单 / 上传 FormData / 启用切换', async () => {
+    const tpls = [
+      { id: 2, code: 'fixed', name: '租赁合同', version: 2, file_name: 'lease-v2.docx', size: 20480,
+        sha256: 'abc', placeholders: [{ token: 'contract.contract_no', table: 'contract', attribute: 'contract_no' }],
+        placeholder_count: 1, is_active: true, remark: '补充条款', upload_by: '张财务', upload_at: '2026-12-14 00:10', version_count: 2 },
+      { id: 1, code: 'fixed', name: '租赁合同', version: 1, file_name: 'lease-v1.docx', size: 10240,
+        sha256: 'def', placeholders: [], placeholder_count: 0, is_active: false, remark: '', upload_by: '张财务', upload_at: '2026-12-13 10:10', version_count: 2 },
+    ]
+    const calls = mockApi({ ...MASTER,
+      'GET /auth/me': () => ME(adminPerms), 'GET /reminders': () => ({ items: [], unread: 0 }),
+      'GET /contract-templates': () => ({ items: tpls, total: 2 }),
+      'POST /contract-templates': () => ({ id: 3 }),
+      'POST /contract-templates/2/activate': () => ({}),
+    })
+    const { w } = await mountApp('/master-data')
+    await w.findAll('.tabs .t')[5].trigger('click'); await settle()
+    const card = w.findAll('.card.t')[5]
+    expect(card.text()).toContain('V2 / 共 2')
+    expect(card.text()).toContain('contract.contract_no')
+    expect(card.text()).toContain('当前启用')
+    expect(card.text()).toContain('contract.contract_no')
+    // 上传：文件字段随 FormData 提交
+    await card.find('button').trigger('click'); await settle()
+    const spec = dialog.form!.spec
+    expect(spec.fields.find((f) => f.key === 'file')?.accept).toBe('.docx')
+    const file = new File(['docx'], 'lease.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })
+    const err = await spec.onSubmit!({ code: 'fixed', name: '租赁合同', file, activate: 'true', remark: '' })
+    expect(err).toBeUndefined()
+    const up = calls.find((c) => c.method === 'POST' && c.path === '/contract-templates')!
+    expect(up.body).toBeInstanceOf(FormData)
+    expect((up.body as FormData).get('code')).toBe('fixed')
+    expect((up.body as FormData).get('activate')).toBe('true')
+    dialog.form!.resolve({}); await settle()
+    // 历史版本可启用并下载
+    await w.findAll('.card.t')[5].findAll('tbody tr')[1].findAll('.lnk').find((l) => l.text() === '启用')!.trigger('click'); await settle()
+    dialog.confirm!.resolve(true); await settle()
+    expect(calls.find((c) => c.method === 'POST' && c.path === '/contract-templates/1/activate')!.body).toMatchObject({ active: true })
+  })
+
+  it('master.manage 只读角色可查看六页签，但不出现新增 / 编辑 / 停用入口', async () => {
     const calls = mockApi({ ...MASTER,
       'GET /auth/me': () => ME(['contract.view:full', 'master.manage:read']),
       'GET /reminders': () => ({ items: [], unread: 0 }) })
@@ -125,19 +174,26 @@ describe('合同明细绑定基础数据', () => {
     expect(w.findAll('.btn').some((b) => b.text() === '维护结算信息')).toBe(false)
   })
 
-  it('生成收款计划：提供两种免租期处理方式并提交 free_mode', async () => {
+  it('生成收款计划：租金与物业分别选择字典免租方式并提交', async () => {
     const calls = mockApi({ ...base([...adminPerms, 'plan.edit_unreconciled:full']),
+      'GET /free-modes': () => ({ items: [
+        { id: 1, code: 'front_zero', label: '前X天/月不付', is_active: true },
+        { id: 2, code: 'back_zero', label: '最后X天/月不付', is_active: true },
+        { id: 3, code: 'spread', label: '平摊到每个月', is_active: true },
+      ] }),
       'POST /contracts/C-1/payment-plan': () => ({ items: [], total: 0 }) })
     const { w } = await mountApp('/contracts/C-1')
     await w.findAll('.btn').find((b) => b.text() === '生成收款计划')!.trigger('click'); await settle()
     const spec = dialog.form!.spec
-    const mode = spec.fields.find((f) => f.key === 'free_mode')!
-    expect(mode.options!.map((o) => o.value)).toEqual(['zero', 'spread'])
-    expect(mode.options!.map((o) => o.label)).toContain('免租期金额为 0')
-    dialog.form!.resolve({ start_date: '2025-02-25', cycle_months: '3', free_mode: 'spread' })
+    const rentMode = spec.fields.find((f) => f.key === 'rent_free_mode')!
+    const propMode = spec.fields.find((f) => f.key === 'prop_free_mode')!
+    expect(rentMode.options!.map((o) => o.value)).toEqual(['front_zero', 'back_zero', 'spread'])
+    expect(propMode.options!.map((o) => o.label)).toContain('平摊到每个月')
+    dialog.form!.resolve({ start_date: '2025-02-25', cycle_months: '3',
+      rent_free_mode: 'back_zero', prop_free_mode: 'spread' })
     await settle()
     expect(calls.find((c) => c.method === 'POST' && c.path === '/contracts/C-1/payment-plan')!.body)
-      .toMatchObject({ start_date: '2025-02-25', cycle_months: 3, free_mode: 'spread' })
+      .toMatchObject({ start_date: '2025-02-25', cycle_months: 3, rent_free_mode: 'back_zero', prop_free_mode: 'spread' })
   })
 })
 

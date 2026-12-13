@@ -25,6 +25,8 @@ const accounts = ref<Any[]>([])
 const rates = ref<Any[]>([])
 const tab = ref('basic')
 const payFor = ref<string | null | undefined>(undefined) // undefined=关闭；string=预选账单
+const payMode = ref<'full' | 'partial'>('partial')
+function openPay(billNo: string | null, mode: 'full' | 'partial') { payMode.value = mode; payFor.value = billNo }
 const enc = encodeURIComponent(props.no)
 
 const { loading, denied, reload } = usePage(async () => {
@@ -66,26 +68,34 @@ async function transition(to: string, label: string) {
 async function genPlan() {
   const redo = plan.value.items.length > 0
   const confirmMsg = redo ? '重新生成将作废现有（未核销的）收款计划并按合同条款重算；计划从生效日起覆盖免租期，房租按税率附税金账单，确认？' : '按合同条款生成收款计划？计划从生效日起覆盖免租期，房租将按税率附带生成「税金」账单。'
+  const modes = (await api('/free-modes').catch(() => ({ items: [] }))) as Any
+  const modeOpts = (modes.items ?? []).filter((m: Any) => m.is_active !== false)
+    .map((m: Any) => ({ value: m.code, label: m.label }))
+  const rentDays = Number(c.value?.rent_free_days ?? 0)
+  const propDays = Number(c.value?.prop_free_days ?? 0)
   const fields: Field[] = [
     { key: 'start_date', label: '起付日期（默认生效日）', type: 'date', value: c.value?.effective_date ?? c.value?.rent_start ?? '' },
     { key: 'cycle_months', label: '付款频率', type: 'select', value: '3', options: [
       { value: '1', label: '月付' }, { value: '3', label: '季付' }, { value: '12', label: '年付' }
     ]},
-    { key: 'free_mode', label: '免租期处理', type: 'select', value: 'zero', options: [
-      { value: 'zero', label: '免租期金额为 0' }, { value: 'spread', label: '折后净额摊到各期' }
-    ]},
+    { key: 'rent_free_mode', label: `租金免租处理（${rentDays} 天）`, type: 'select',
+      value: c.value?.rent_free_mode || modeOpts[0]?.value || '', options: modeOpts },
+    { key: 'prop_free_mode', label: `物业免租处理（${propDays} 天）`, type: 'select',
+      value: c.value?.prop_free_mode || modeOpts[0]?.value || '', options: modeOpts },
   ]
   const v = await openForm({ title: '生成收款计划', sub: confirmMsg, submit: '生成', wide: true, fields })
   if (!v) return
-  const body: Any = { free_mode: v.free_mode || 'zero' }
+  const body: Any = { rent_free_mode: v.rent_free_mode, prop_free_mode: v.prop_free_mode }
   if (v.start_date) body.start_date = v.start_date
   if (v.cycle_months) body.cycle_months = Number(v.cycle_months)
   if (await run(() => api(`/contracts/${enc}/payment-plan`, { method: 'POST', body }), '收款计划已生成')) { tab.value = 'plan'; await reload() }
 }
 async function edit() {
-  const ok = await formAction({ title: `编辑合同 ${props.no}`, sub: '仅草稿 / 待签约状态可直接编辑；其余须走变更单', wide: true, fields: [
+  const ok = await formAction({ title: `编辑合同 ${props.no}`, sub: '仅草稿 / 待签约状态可直接编辑；其余须走变更单。成交渠道随客户「获客渠道」绑定中介自动带入，不可在此修改', wide: true, fields: [
     { key: 'tenant_id', label: '客户编号', value: c.value?.tenant_id ?? '', required: true },
-    { key: 'area', label: '面积 ㎡', type: 'number', value: String(c.value?.area ?? ''), required: true },
+    { key: 'agent_label', label: '成交渠道（由客户获客渠道带入）', value: c.value?.agent_name ? `${c.value.agent_name}（${c.value.agent_id}）` : '直客（不计佣）', disabled: true, full: true },
+    { key: 'area', label: '计租面积（㎡，房源带入不可修改）', type: 'number', value: String(c.value?.area ?? ''), required: true, disabled: true },
+    { key: 'contract_area', label: '合同面积（㎡）', type: 'number', value: c.value?.contract_area != null ? String(c.value.contract_area) : '' },
     { key: 'rent_start', label: '起租日', type: 'date', value: c.value?.rent_start ?? '', required: true },
     { key: 'end_date', label: '到期日', type: 'date', value: c.value?.end_date ?? '', required: true },
     { key: 'monthly_rent', label: '月租金（不含税）', type: 'number', value: String(c.value?.monthly_rent ?? ''), required: true },
@@ -93,13 +103,18 @@ async function edit() {
     { key: 'escalation', label: '递增比例', type: 'number', value: String(c.value?.escalation ?? 0) },
     { key: 'pay_terms', label: '付款方式', value: c.value?.pay_terms ?? '', full: true },
     { key: 'remark', label: '备注', type: 'textarea', value: c.value?.remark ?? '', full: true, maxLength: 300 }] },
-    (v) => api(`/contracts/${enc}`, { method: 'PATCH', body: {
-      ...v,
-      area: Number(v.area),
-      monthly_rent: Number(v.monthly_rent),
-      price_day: v.price_day ? Number(v.price_day) : null,
-      escalation: v.escalation ? Number(v.escalation) : 0,
-    } }), '已保存')
+    (v) => {
+      const body: Any = {
+        ...v,
+        area: Number(v.area),
+        contract_area: v.contract_area ? Number(v.contract_area) : null,
+        monthly_rent: Number(v.monthly_rent),
+        price_day: v.price_day ? Number(v.price_day) : null,
+        escalation: v.escalation ? Number(v.escalation) : 0,
+      }
+      delete body.agent_label
+      return api(`/contracts/${enc}`, { method: 'PATCH', body })
+    }, '已保存')
   if (ok) await reload()
 }
 
@@ -373,6 +388,7 @@ async function download(d: Any) {
             <div style="border-top:1px dashed var(--line);margin:12px 0"></div>
             <div class="dl">
               <span class="dt">月租金（不含税）</span><span class="dv mono">{{ fmtMoney(c.monthly_rent) }}</span><span></span>
+              <span class="dt">合同面积 / 计租面积（㎡）</span><span class="dv mono">{{ c.contract_area != null ? fmtArea(c.contract_area) : '—' }} / {{ fmtArea(c.area) }}</span><span></span>
               <span class="dt">日单价</span><span class="dv mono">{{ c.price_day != null ? `¥${Number(c.price_day).toFixed(2)} /㎡·天` : '—' }}</span><span></span>
               <span class="dt">物业单价（不含税）</span><span class="dv mono">{{ c.prop_unit_price != null ? `¥${Number(c.prop_unit_price).toFixed(2)} /㎡·月` : '—' }}</span><span></span>
               <span class="dt">物业计算面积 / 月物业费</span><span class="dv mono">{{ c.prop_area != null ? `${fmtArea(c.prop_area)} ㎡ / ${fmtMoney(c.prop_price_month)}` : '—' }}</span><span></span>
@@ -386,6 +402,7 @@ async function download(d: Any) {
             <h3>关联与快照</h3>
             <div class="dl">
               <span class="dt">承租方</span><span class="dv">{{ c.tenant }} <span class="mono" style="color:#8a96ad">{{ c.tenant_id }}</span></span><span></span>
+              <span class="dt">获客渠道</span><span class="dv">{{ dash(c.source_channel) }}<span v-if="c.source_agent_name" class="mono" style="color:#8a96ad;font-size:11px"> · {{ c.source_agent_name }}（{{ c.source_agent_id }}）</span></span><span></span>
               <span class="dt">成交渠道</span><span class="dv">{{ dash(c.agent_name || c.agent_id) }} <span v-if="c.agent_name && c.agent_id" class="mono" style="color:#8a96ad;font-size:11px">{{ c.agent_id }}</span></span><span></span>
               <span class="dt">合作主体</span><span class="dv">{{ dash(c.entity_name) }} <span v-if="c.entity_credit_code" class="mono" style="color:#8a96ad;font-size:11px">{{ c.entity_credit_code }}</span></span><span></span>
               <span class="dt">收款账号</span><span class="dv mono">{{ dash(c.account_no) }} <span v-if="c.account_bank" style="color:#8a96ad">{{ c.account_bank }}</span></span><span></span>
@@ -434,7 +451,7 @@ async function download(d: Any) {
                 <td class="num">{{ fmtMoney(b.amount) }}</td><td class="num">{{ fmtMoney(b.received) }}</td>
                 <td class="mono">{{ b.tax_point != null ? `${+(b.tax_point * 100).toFixed(2)}%` : '—' }}</td>
                 <td><span class="badge" :class="billStatus(b)[1]">{{ billStatus(b)[0] }}</span></td>
-                <td class="op"><span v-if="b.outstanding > 0 && can('receivable.manage', 'full')" class="lnk" @click="payFor = b.bill_no">核销</span><span v-if="canEditPlan && !b.received" class="lnk" style="margin-left:8px" @click="editBill(b)">编辑</span></td>
+                <td class="op"><template v-if="b.outstanding > 0 && can('receivable.manage', 'full')"><span class="lnk" @click="openPay(b.bill_no, 'full')">全额核销</span><span class="lnk" style="margin-left:8px" @click="openPay(b.bill_no, 'partial')">部分核销</span></template><span v-if="canEditPlan && !b.received" class="lnk" style="margin-left:8px" @click="editBill(b)">编辑</span></td>
               </tr>
               <tr v-if="!plan.items.length"><td colspan="9" class="empty">尚未生成收款计划{{ canPlan ? '，可点右上角「生成收款计划」' : '' }}</td></tr>
             </tbody>
@@ -526,6 +543,6 @@ async function download(d: Any) {
         </div>
       </div>
     </template>
-    <PayDialog v-if="payFor !== undefined" :bills="payBills" :preselect="payFor ?? undefined" @close="payFor = undefined" @saved="reload" />
+    <PayDialog v-if="payFor !== undefined" :bills="payBills" :preselect="payFor ?? undefined" :mode="payMode" @close="payFor = undefined" @saved="reload" />
   </div>
 </template>

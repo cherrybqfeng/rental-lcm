@@ -180,6 +180,11 @@ class Command(BaseCommand):
         out = []
         for ti, uid, start_off, years, price, ai, target in specs:
             t, u = tenants[ti], by_unit[uid]
+            # 获客渠道与成交渠道绑定：有中介的合同先把客户绑定到该中介
+            if ai is not None:
+                t.source_channel = "中介"
+                t.source_agent = agents[ai]
+                t.save(update_fields=["source_channel", "source_agent"])
             rent_start = today + timedelta(days=start_off)
             end = rent_start.replace(year=rent_start.year + years) - timedelta(days=1)
             sign = rent_start - timedelta(days=45)

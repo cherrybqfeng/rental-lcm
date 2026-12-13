@@ -129,5 +129,62 @@ def spread_free_concession(periods: list[dict], free_amount: Decimal) -> list[di
     return out
 
 
+def span_days_to_months(start: date, days: int) -> tuple[int, int]:
+    """把一个天数区间折算成「X 个日历月 + 余天」：从 start 起逐月推进，剩余不足一月按天。
+    例：start=2027-01-01, days=90 → (3, 0)；days=95 → (3, 4)。用于界面按日历月展示 X。
+    """
+    days = max(int(days or 0), 0)
+    months, cursor = 0, start
+    while True:
+        nxt = add_months(cursor, 1)
+        step = (nxt - cursor).days
+        if step <= 0 or months + 1 > 600 or days - step < 0:
+            break
+        cursor, months, days = nxt, months + 1, days - step
+    return months, days
+
+
+def free_window(start: date, end: date, days: int, algorithm: str) -> tuple[date | None, date | None]:
+    """按免租处理方式定位免租窗口（闭区间）。front=起始日前 X；back=到期日前 X；spread 不置零，返回 (None, None)。
+    X 以天计；调用方负责把「X 个日历月」换算成从窗口起点起算的实际天数。
+    """
+    days = max(int(days or 0), 0)
+    if days <= 0 or end < start:
+        return None, None
+    if algorithm == "front_zero":
+        return start, min(end, start + timedelta(days=days - 1))
+    if algorithm == "back_zero":
+        return max(start, end - timedelta(days=days - 1)), end
+    return None, None  # spread：不单独成期，走折让平摊
+
+
+def apply_free_mode(area, rates, start: date, end_date: date, cycle: int, days: int,
+                    algorithm: str, seq0: int = 1) -> list[dict]:
+    """按免租处理方式生成期次。front/back 将窗口内期次置 0；spread 把窗口金额摊到各期。
+    窗口天数超出租期时自动截断；合计与「无免租」差额即为让利额。
+    """
+    days = max(int(days or 0), 0)
+    fs, fe = free_window(start, end_date, days, algorithm)
+    if algorithm == "spread":
+        base = periods_between(area, rates, start, end_date, cycle, seq0)
+        free_amount = D(0)
+        if days > 0:
+            # 折让额 = 从起算日起 days 天内按当期日单价逐日累计
+            cur = start
+            left = days
+            for ys, ye, daily in rates:
+                if cur > ye or left <= 0:
+                    continue
+                a, b = max(cur, ys), min(ye, start + timedelta(days=days - 1))
+                if a <= b:
+                    cnt = min(left, (b - a).days + 1)
+                    free_amount += D(daily) * D(str(area)) * D(cnt)
+                    left -= cnt
+        return spread_free_concession(base, q2(free_amount))
+    if fs and fe:
+        return periods_with_zero_free(area, rates, start, end_date, cycle, fs, fe, seq0)
+    return periods_between(area, rates, start, end_date, cycle, seq0)
+
+
 def plan_total(periods) -> Decimal:
     return sum((p["amount"] for p in periods), D(0))
