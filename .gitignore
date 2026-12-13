@@ -24,4 +24,5 @@ static_dist/
 
 # collectstatic 产物与本地库备份
 backend/static/
+backend/mongomock-files.json
 *.sqlite3.bak-*

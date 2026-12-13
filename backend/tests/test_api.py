@@ -49,10 +49,11 @@ def test_healthz_is_public(client):
 
 # ── RBAC ──
 def test_matrix_perms_and_5_roles():
-    # 22 项 = 基础 16 项 + 房源管理 unit.add/edit/delete/split/merge/manage（unit.view 原有）
-    assert len(MATRIX) == 22 and len(ROLES) == 5
+    # 27 项 = 原 22 项 + 中介管理 4 项 + 基础数据 1 项
+    assert len(MATRIX) == 27 and len(ROLES) == 5
     assert all(len(v[1]) == 5 for v in MATRIX.values())
-    for code in ("unit.view", "unit.add", "unit.edit", "unit.delete", "unit.split", "unit.merge", "unit.manage"):
+    for code in ("unit.view", "unit.add", "unit.edit", "unit.delete", "unit.split", "unit.merge", "unit.manage",
+                 "agent.add", "agent.edit", "agent.delete", "agent.status", "master.manage"):
         assert code in MATRIX, f"缺少权限项 {code}"
 
 
@@ -124,10 +125,29 @@ def test_contract_lifecycle_and_plan(client_for, seed_units):
     assert Unit.objects.get(unit_id=units[0].unit_id).unit_status == "在租"
     plan = admin.post(f"/api/v1/contracts/{no}/payment-plan")
     assert plan.status_code == 201
-    assert len(plan.data["items"]) == 12
-    assert plan.data["items"][0]["period_from"] == "2025-03-01"
+    items = plan.data["items"]
+    assert items[0]["period_from"] == "2025-02-25"  # 计划从生效日起，覆盖免租期
+    assert any(b["cat"] == "房租" and b["period_from"] == "2025-02-26"
+               and b["period_to"] == "2025-02-28" and b["amount"] == 0 for b in items)
+    deposit = [b for b in plan.data["items"] if b["cat"] == "押金"]
+    assert len(deposit) == 1 and deposit[0]["amount"] == float(Contract.objects.get(contract_no=no).deposit_amount)
+    assert any(r["cat"] == "押金" for r in admin.get("/api/v1/receivables").data["items"])
     # 非法直通
     assert admin.post(f"/api/v1/contracts/{no}/transitions", {"to": "terminated"}, format="json").status_code == 409
+
+
+def test_payment_plan_free_modes(client_for, seed_units):
+    admin = client_for("系统管理员", "adm_plan_mode")
+    units, t = seed_units
+    no = make_leasing(admin, t, units)
+    r = admin.post(f"/api/v1/contracts/{no}/payment-plan", {"free_mode": "spread"}, format="json")
+    assert r.status_code == 201, r.content
+    assert r.data["items"][0]["period_from"] == "2025-02-25"
+    assert all(x["amount"] > 0 for x in r.data["items"] if x["cat"] == "房租")
+    c = Contract.objects.get(contract_no=no)
+    assert float(c.plan_total) == pytest.approx(sum(x["amount"] for x in r.data["items"]))
+    # 旧的「免租期不出账」模式已移除
+    assert admin.post(f"/api/v1/contracts/{no}/payment-plan", {"free_mode": "exclude"}, format="json").status_code == 422
 
 
 def test_date_chain_validation(client_for, seed_units):
@@ -137,6 +157,35 @@ def test_date_chain_validation(client_for, seed_units):
     p["rent_start"] = "2025-03-05"  # ≠ 免租结束次日
     r = admin.post("/api/v1/contracts", p, format="json")
     assert r.status_code == 422 and any(d["field"] == "rent_start" for d in r.data["details"])
+
+
+def test_property_dates_default_to_lease_end(client_for, seed_units):
+    """新建合同可保存物业日期；起算日缺省 = 租期生效日，到期日缺省 = 租期到期日。"""
+    admin = client_for("系统管理员", "adm_prop")
+    units, t = seed_units
+    p = contract_payload(t, units)
+    p["prop_start_date"] = "2025-03-01"
+    r = admin.post("/api/v1/contracts", p, format="json")
+    assert r.status_code == 201, r.content
+    assert r.data["prop_start_date"] == "2025-03-01"
+    assert r.data["prop_end_date"] == "2028-02-28"
+
+    p2 = contract_payload(t, units)
+    p2["prop_end_date"] = "2028-01-31"
+    r2 = admin.post("/api/v1/contracts", p2, format="json")
+    assert r2.status_code == 201 and r2.data["prop_end_date"] == "2028-01-31"
+
+    p3 = contract_payload(t, units)  # 未传物业日期：起算日取生效日，到期日取租期到期日
+    r3 = admin.post("/api/v1/contracts", p3, format="json")
+    assert r3.status_code == 201, r3.content
+    assert r3.data["prop_start_date"] == "2025-02-25"
+    assert r3.data["prop_end_date"] == "2028-02-28"
+
+    p4 = contract_payload(t, units)
+    p4.pop("effective_date")  # 生效日为空时不退到起租日，物业起算日留空
+    r4 = admin.post("/api/v1/contracts", p4, format="json")
+    assert r4.status_code == 201, r4.content
+    assert r4.data["prop_start_date"] is None
 
 
 def test_blacklist_and_kyc_block_contract(client_for, seed_units):
@@ -220,18 +269,35 @@ def test_cancel_exit_restores_state(client_for, seed_units):
 
 # ── 佣金 ──
 def test_commission_one_per_fee_and_reverse(client_for, seed_units):
-    from apps.lcm.models import Agent
+    from apps.lcm.models import Agent, Commission
 
     admin = client_for("系统管理员", "adm")
     units, t = seed_units
-    ag = Agent.objects.create(agent_id="A-2026-01", agent="XX代理")
+    ag = Agent.objects.create(agent_id="A-2026-01", agent="XX代理",
+                              fee_months="2.00", fee_renew_pct="50.00", fee_gap_days=180)
     p = contract_payload(t, units)
     p["agent_id"] = ag.agent_id
     no = admin.post("/api/v1/contracts", p, format="json").data["contract_no"]
+    detail = admin.get(f"/api/v1/contracts/{no}")
+    assert detail.data["agent_id"] == ag.agent_id
+    assert detail.data["agent_name"] == "XX代理"
+    agents = admin.get("/api/v1/agents").data
+    assert agents[0]["fee_rule"] == {"months": 2, "renew_pct": 50, "gap_days": 180}
+    # 全局规则接口已移除：旧地址现落到中介详情路由，不支持 GET
+    assert admin.get("/api/v1/agents/agency-fee-rules").status_code == 405
     r = admin.post("/api/v1/commissions", {"contract_id": no, "fee_type": "中介费"}, format="json")
     assert r.status_code == 201 and r.data["status"] == "待确认"
-    assert admin.post("/api/v1/commissions", {"contract_id": no, "fee_type": "中介费"}, format="json").status_code == 409  # 一单一费
+    assert r.data["months"] == 2  # 取该中介自己的规则，而非全局默认
     sn = r.data["settle_no"]
+    amount_before = Commission.objects.get(settle_no=sn).amount
+
+    updated = admin.put(f"/api/v1/agents/{ag.agent_id}/fee-rule",
+                        {"fee_rule": {"months": "1.25", "renew_pct": 40, "gap_days": 30}}, format="json")
+    assert updated.status_code == 200 and updated.data["months"] == 1.25
+    assert float(Commission.objects.get(settle_no=sn).amount) == amount_before  # 历史计提不追溯
+    assert admin.put(f"/api/v1/agents/{ag.agent_id}/fee-rule",
+                     {"fee_rule": {"months": -1}}, format="json").status_code == 422
+    assert admin.post("/api/v1/commissions", {"contract_id": no, "fee_type": "中介费"}, format="json").status_code == 409  # 一单一费
     assert admin.post(f"/api/v1/commissions/{sn}/settle", {"amount": 1}, format="json").status_code == 409  # 须先确认
     assert admin.post(f"/api/v1/commissions/{sn}/confirm").status_code == 200
 
@@ -285,9 +351,9 @@ def test_overdue_reminder_catches_up_missed_milestones(client_for, seed_units):
     admin.post(f"/api/v1/contracts/{no}/payment-plan")
     first = Contract.objects.get(contract_no=no).receivables.filter(void=False).order_by("due_date").first()
     today = first.due_date + timedelta(days=20 + first.grace_days)  # 逾期 20 日：已过 1、15 日节点，未到 30
-    assert run_scan(today) == 1
+    assert run_scan(today) == 2  # 租金期次 + 押金应收各触发一条 15 日节点
     assert run_scan(today + timedelta(days=1)) == 0  # 同节点（15）不重复
-    assert run_scan(first.due_date + timedelta(days=31 + first.grace_days)) >= 1  # 到 30 日节点再发
+    assert run_scan(first.due_date + timedelta(days=31 + first.grace_days)) >= 1  # 押金应付日更早，先到 30 日节点
 
 
 def test_must_change_password_blocks_everything_but_change(client_for):
@@ -311,9 +377,42 @@ def test_contract_quote_matches_standalone_calc(client_for, seed_units):
     created = admin.post("/api/v1/contracts", p, format="json").data
     q = admin.post("/api/v1/quotes/calc", {"area": 168, "list_price": created["price_day"], "rent_start": p["rent_start"],
                                           "end_date": p["end_date"], "escalation": p["escalation_rate"],
+                                          "free_start": p["free_start"], "free_end": p["free_end"],
                                           "concessions": [{"kind": "免租", "months": 2}]}, format="json").data
     assert round(created["ner"], 4) == round(q["ner"], 4)
     assert round(created["concession_rate"], 4) == round(q["concession_rate"], 4)
+
+
+def test_quote_calc_breaks_down_property_and_free_period(client_for):
+    c = client_for("招商")
+    r = c.post("/api/v1/quotes/calc", {
+        "area": 500, "list_price": "2.5", "rent_start": "2025-03-01", "end_date": "2028-02-28",
+        "escalation": "0.05", "prop_unit_price": "5.5", "prop_area": 500,
+        "prop_start_date": "2025-03-01", "prop_end_date": "2028-02-28",
+        "free_start": "2025-03-01", "free_end": "2025-04-30",
+        "concessions": [{"kind": "物业减免"}],
+    }, format="json")
+    assert r.status_code == 200
+    q = r.data
+    assert q["free_rent_days"] == 61 and q["prop_days"] == 1095
+    assert q["prop_monthly"] == 2750.0 and q["prop_receivable"] == 100375.0
+    assert q["prop_concession"] == 5591.67 and q["free_rent_amount"] == 76250.0
+    assert q["total_receivable"] == 1538703.13 and q["net_total"] == 1456861.46
+
+
+def test_contract_keeps_property_pricing(client_for, seed_units):
+    admin = client_for("系统管理员", "adm_prop")
+    units, t = seed_units
+    p = contract_payload(t, units)
+    p.update({"prop_unit_price": "5.5", "prop_area": 168, "quarterly_rent": "126000", "escalation_base": "首年租金"})
+    r = admin.post("/api/v1/contracts", p, format="json")
+    assert r.status_code == 201
+    body = r.data
+    assert body["prop_unit_price"] == 5.5 and body["prop_area"] == 168.0
+    assert body["prop_price_month"] == 924.0
+    assert body["quarterly_rent"] == 126000.0 and body["escalation_base"] == "首年租金"
+    stored = Contract.objects.get(contract_no=body["contract_no"])
+    assert float(stored.prop_price_month) == 924.0
 
 
 def test_deposit_settlement_requires_basis_and_records_items(client_for, seed_units):

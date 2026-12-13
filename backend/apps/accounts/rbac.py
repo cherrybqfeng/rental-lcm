@@ -13,6 +13,10 @@ MATRIX = {
     "contract.edit_all": ("合同 · 编辑（整本合同）", [_N, _N, _N, _N, _F]),
     "contract.quote": ("报价测算（NER）", [_R, _F, _R, _N, _F]),
     "receivable.manage": ("收款 / 对账 / 佣金", [_R, _N, _F, _N, _F]),
+    "agent.add": ("中介 · 新增", [_N, _F, _N, _N, _F]),
+    "agent.edit": ("中介 · 编辑", [_N, _F, _N, _N, _F]),
+    "agent.delete": ("中介 · 删除", [_N, _N, _N, _N, _F]),
+    "agent.status": ("中介 · 合作状态变更", [_N, _F, _N, _N, _F]),
     "plan.edit_unreconciled": ("收款计划 · 编辑（未核销期次）", [_N, _N, _F, _N, _F]),
     "unit.view": ("房源 · 查看", [_R, _R, _N, _F, _F]),
     "unit.add": ("房源 · 新增", [_N, _N, _N, _N, _F]),
@@ -24,7 +28,8 @@ MATRIX = {
     "exit.manage": ("退租 · 发起 / 结算", [_R, _F, _F, _R, _F]),
     "reminder.rule_manage": ("提醒规则配置", [_R, _R, _R, _R, _F]),
     "approval.execute": ("审批记录执行", [_N, _N, _N, _N, _F]),
-    "admin.manage": ("用户 / 字典 / 备份", [_N, _N, _N, _N, _F]),
+    "master.manage": ("基础数据 · 查看 / 维护", [_R, _R, _R, _R, _F]),
+    "admin.manage": ("用户 / 备份", [_N, _N, _N, _N, _F]),
     "integration.manage": ("财务系统对接（集成中心）", [_N, _N, _N, _N, _F]),
     "user.view": ("账号 · 查看", [_R, _R, _R, _R, _F]),
     "user.manage": ("账号 · 创建 / 停用 / 移交", [_N, _N, _N, _N, _F]),
@@ -34,7 +39,8 @@ MATRIX = {
 
 # 敏感权限：须二次验证并强制留痕（原型「权限项」页）
 SENSITIVE = {"contract.edit_all", "receivable.manage", "plan.edit_unreconciled", "user.manage",
-             "role.manage", "audit.read", "integration.manage", "admin.manage", "unit.delete", "unit.merge"}
+             "role.manage", "audit.read", "integration.manage", "admin.manage", "master.manage", "unit.delete",
+             "unit.merge", "agent.delete"}
 
 LEVEL_RANK = {_N: 0, _R: 1, _F: 2}
 

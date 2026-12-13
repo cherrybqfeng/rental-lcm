@@ -12,7 +12,7 @@ from apps.accounts.rbac import MATRIX, ROLES, SENSITIVE, SYSTEM_ROLE
 
 DESC = {"决策人": "查看全局 · 审批执行（不录单据）", "招商": "合同 / 客户 / 报价 / 退租发起 / 房源新建",
         "财务": "收款 / 对账 / 佣金 / 收款计划", "物业": "房源 / 矩阵 / 现场验收 / 房源编辑与拆分",
-        "系统管理员": "全部 + 账号 / 角色 / 字典 / 备份"}
+        "系统管理员": "全部 + 账号 / 角色 / 基础数据 / 备份"}
 
 
 class Command(BaseCommand):

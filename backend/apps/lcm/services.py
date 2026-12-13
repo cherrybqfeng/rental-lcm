@@ -26,7 +26,7 @@ def mask_account(tail):
 
 
 def get_contract(ident) -> Contract:
-    qs = Contract.objects.select_related("tenant", "agent")
+    qs = Contract.objects.select_related("tenant", "agent", "entity", "account", "tax_rate")
     c = qs.filter(contract_no=ident).first()
     if not c and str(ident).isdigit():
         c = qs.filter(pk=int(ident)).first()
@@ -87,15 +87,28 @@ def contract_detail(c: Contract):
     base = contract_item(c)
     base.update({
         "tenant_id": c.tenant.tenant_id, "agent_id": c.agent.agent_id if c.agent else None,
+        "agent_name": c.agent.agent if c.agent else "",
         "sign_date": d(c.sign_date), "effective_date": d(c.effective_date), "delivery_date": d(c.delivery_date),
         "acceptance_date": d(c.acceptance_date), "fit_out_from": d(c.fit_out_from), "fit_out_to": d(c.fit_out_to),
         "free_start": d(c.free_start), "free_end": d(c.free_end), "start_date": d(c.free_start or c.rent_start),
         "vacate_date": d(c.vacate_date), "prev_lc": c.prev_lc or None,
+        "prop_start_date": d(c.prop_start_date), "prop_end_date": d(c.prop_end_date),
         "price_day": n(c.price_day), "quarterly_rent": n(c.quarterly_rent),
+        "prop_unit_price": n(c.prop_unit_price), "prop_area": n(c.prop_area),
+        "prop_price_month": n(c.prop_price_month),
         "escalation": n(c.escalation_rate), "escalation_base": c.escalation_base,
         "deposit_months": n(c.deposit_months), "deposit_amount": n(c.deposit_amount), "pay_terms": c.pay_terms,
         "rent_free_mode": c.rent_free_mode, "rent_free_clawback": c.rent_free_clawback,
-        "tax_included": c.tax_included, "tax_point": n(c.tax_point), "account_no": mask_account(c.account_tail),
+        "amount_basis": "不含税", "tax_point": n(c.tax_point), "account_no": mask_account(c.account_tail),
+        "entity_id": c.entity_id, "entity_name": c.entity_name or (c.entity.legal_entity if c.entity_id else ""),
+        "entity_credit_code": c.entity.credit_code if c.entity_id else "",
+        "entity_default_tax_point": n(c.entity.tax_point * 100) if c.entity_id else None,
+        "account_id": c.account_id,
+        "account_tail": c.account_tail,
+        "account_bank": c.account.bank if c.account_id else "",
+        "tax_rate_id": c.tax_rate_id,
+        "tax_rate_label": c.tax_rate.label if c.tax_rate_id else "",
+        "need_invoice": c.need_invoice,
         "sign_mode": c.sign_mode, "sign_status": c.sign_status, "contract_type": c.contract_type,
         "template_version": c.template_version, "notice_address": c.notice_address,
         "renew_notice_days": c.renew_notice_days, "risk_level": c.risk_level,
@@ -122,7 +135,9 @@ def receivable_item(r):
             "period_from": d(r.period_from), "period_to": d(r.period_to), "due_date": d(r.due_date),
             "grace_days": r.grace_days, "cat": r.cat, "amount": n(r.amount), "received": n(r.received),
             "outstanding": n(r.amount - r.received), "paid_date": d(r.paid_date), "tax_point": n(r.tax_point),
+            "amount_basis": "不含税",
             "account_id": mask_account(r.account_tail), "bill_status": st, "dunning_level": dunning_level(overdue),
+            "entity_name": r.entity_name, "entity_credit_code": r.entity_credit_code,
             "invoice_no": r.invoice_no, "overdue_days": overdue}
 
 

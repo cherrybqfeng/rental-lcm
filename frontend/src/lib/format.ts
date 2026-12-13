@@ -34,6 +34,9 @@ export function billStatus(b: Record<string, any>): [string, string] {
     : ['待收', 'b-info']
 }
 
+/** 常用收款科目（与后端 apps/lcm/constants.py CATS 保持一致） */
+export const CATS: string[] = ['房租', '物业费', '押金', '水电费', '税金', '风口费', '其他']
+
 export const REASON: Record<string, string> = { early: '提前退租', expiry: '到期退租', breach: '违约清退' }
 export const EXIT_STEPS = ['受理立案', '费用测算', '协商签署', '现场验收', '费用结清', '押金处理', '房屋交还', '归档释放']
 export const EXIT_STEP_HELP: string[] = [

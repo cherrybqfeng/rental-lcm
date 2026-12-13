@@ -7,7 +7,7 @@ import PayDialog from '../components/PayDialog.vue'
 import { run, usePage } from '../composables/usePage'
 import { usePager } from '../composables/usePager'
 import { can } from '../stores/auth'
-import { billStatus, fmtMoney, todayLocal } from '../lib/format'
+import { billStatus, dash, fmtMoney, todayLocal } from '../lib/format'
 import { downloadBlob } from '../lib/csv'
 import type { PayBill } from '../lib/payments'
 
@@ -17,6 +17,8 @@ const year = ref('')
 const month = ref('')
 const cat = ref('')
 const status = ref('')
+const entityName = ref('')
+const accountTail = ref('')
 const q = ref('')
 const payFor = ref<string | null | undefined>(undefined)
 
@@ -24,12 +26,32 @@ const { loading, denied, reload } = usePage(async () => { bills.value = (await a
 
 const years = computed(() => Array.from(new Set(bills.value.map((b) => b.due_date.slice(0, 4)))).sort())
 const cats = computed(() => Array.from(new Set(bills.value.map((b) => b.cat))))
+const entityNames = computed(() => Array.from(new Set(bills.value.map((b) => (b as any).entity_name).filter(Boolean))))
+const accountTails = computed(() => Array.from(new Set(bills.value.map((b) => (b as any).account_id).filter(Boolean))))
 const shown = computed(() => bills.value.filter((b) => (!year.value || b.due_date.startsWith(year.value)) && (!month.value || b.due_date.slice(5, 7) === month.value)
   && (!cat.value || b.cat === cat.value) && (!status.value || b.bill_status === status.value)
-  && (!q.value || `${b.tenant}${b.contract_id}${b.bill_no}`.includes(q.value))))
+  && (!entityName.value || (b as any).entity_name === entityName.value)
+  && (!accountTail.value || (b as any).account_id === accountTail.value)
+  && (!q.value || `${b.tenant}${b.contract_id}${b.bill_no}${(b as any).entity_name ?? ''}`.includes(q.value))))
 const pager = usePager(shown, 15)
 const sum = (k: 'amount' | 'received' | 'outstanding', list = shown.value) => list.reduce((a, b) => a + b[k], 0)
 const pct = computed(() => (sum('amount') > 0 ? ((sum('outstanding') / sum('amount')) * 100).toFixed(1) : '0.0'))
+
+// KPI 卡片的筛选口径：把所有生效的筛选项拼成简短摘要，随筛选实时变化
+const STATUS_LABEL: Record<string, string> = { pending: '待收', partial: '部分核销', overdue: '逾期', paid: '已核销' }
+const filterParts = computed(() => {
+  const parts: string[] = []
+  if (year.value) parts.push(`${year.value} 年`)
+  if (month.value) parts.push(`${month.value} 月`)
+  if (cat.value) parts.push(cat.value)
+  if (status.value) parts.push(STATUS_LABEL[status.value] ?? status.value)
+  if (entityName.value) parts.push(entityName.value)
+  if (accountTail.value) parts.push(accountTail.value)
+  if (q.value.trim()) parts.push(`“${q.value.trim()}”`)
+  return parts
+})
+const hasFilter = computed(() => filterParts.value.length > 0)
+const filterDesc = computed(() => hasFilter.value ? filterParts.value.join(' · ') : '全部账单')
 // 账龄：逾期未收按逾期天数分桶（金额）
 const aging = computed(() => {
   const overdue = shown.value.filter((b) => b.outstanding > 0 && b.overdue_days > 0)
@@ -41,15 +63,21 @@ const aging = computed(() => {
 })
 
 async function exportXlsx() {
-  const blob = await run(() => apiBlob(`/exports/ledger${year.value ? `?year=${year.value}` : ''}`))
-  if (blob instanceof Blob) downloadBlob(`应收台账-${year.value || '全部'}-${todayLocal()}.xlsx`, blob, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  const params = new URLSearchParams()
+  if (year.value) params.set('year', year.value)
+  if (entityName.value) params.set('entity_name', entityName.value)
+  if (accountTail.value) params.set('account_tail', accountTail.value.split(' ').pop() ?? '')
+  if (cat.value) params.set('cat', cat.value)
+  const qs = params.toString()
+  const blob = await run(() => apiBlob(`/exports/ledger${qs ? `?${qs}` : ''}`))
+  if (blob instanceof Blob) downloadBlob(`应收台账-${hasFilter.value ? filterDesc.value.replace(/[\\/:*?"<>|]/g, '') : '全部'}-${todayLocal()}.xlsx`, blob, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 }
 </script>
 
 <template>
   <div class="main">
     <div class="pagehead">
-      <div><h1>应收台账</h1><div class="sub">全户流水 · 应收 / 已收 / 未收三口径</div></div>
+      <div><h1>应收台账</h1><div class="sub">全户流水 · 应收 / 已收 / 未收三口径 ｜ 所有金额均为不含税价格</div></div>
       <div class="acts">
         <button v-if="can('admin.manage', 'full')" class="btn btn-o" @click="router.push({ name: 'imports', query: { source: 'ledger' } })">导入收款记录</button>
         <button class="btn btn-o" @click="router.push({ name: 'recon' })">月度对账</button>
@@ -60,37 +88,42 @@ async function exportXlsx() {
     <div v-if="denied" class="denied">当前角色无权查看应收台账。</div>
     <template v-else>
       <div class="kpis">
-        <div class="kpi"><div class="k">应收合计</div><div class="v" style="color:var(--brand-dk)">{{ fmtMoney(sum('amount')) }}</div></div>
-        <div class="kpi"><div class="k">已收合计</div><div class="v" style="color:var(--ok)">{{ fmtMoney(sum('received')) }}</div></div>
-        <div class="kpi"><div class="k">未收合计</div><div class="v" style="color:var(--bad)">{{ fmtMoney(sum('outstanding')) }}</div></div>
-        <div class="kpi"><div class="k">未收占比</div><div class="v" style="color:var(--warn)">{{ pct }}%</div></div>
+        <div class="kpi"><div class="k">应收合计（不含税）</div><div class="v" style="color:var(--brand-dk)">{{ fmtMoney(sum('amount')) }}</div><div class="lf" :class="{ on: hasFilter }" :title="filterDesc">{{ hasFilter ? '筛选：' : '' }}{{ filterDesc }}</div></div>
+        <div class="kpi"><div class="k">已收合计（不含税）</div><div class="v" style="color:var(--ok)">{{ fmtMoney(sum('received')) }}</div><div class="lf" :class="{ on: hasFilter }" :title="filterDesc">{{ hasFilter ? '筛选：' : '' }}{{ filterDesc }}</div></div>
+        <div class="kpi"><div class="k">未收合计（不含税）</div><div class="v" style="color:var(--bad)">{{ fmtMoney(sum('outstanding')) }}</div><div class="lf" :class="{ on: hasFilter }" :title="filterDesc">{{ hasFilter ? '筛选：' : '' }}{{ filterDesc }}</div></div>
+        <div class="kpi"><div class="k">未收占比（不含税口径）</div><div class="v" style="color:var(--warn)">{{ pct }}%</div><div class="lf" :class="{ on: hasFilter }" :title="filterDesc">{{ hasFilter ? '筛选：' : '' }}{{ filterDesc }}</div></div>
       </div>
       <div class="filters">
         <select v-model="year" class="sel"><option value="">年度：全部</option><option v-for="y in years" :key="y" :value="y">年度：{{ y }}</option></select>
         <select v-model="month" class="sel"><option value="">月份：全年</option><option v-for="m in 12" :key="m" :value="String(m).padStart(2, '0')">月份：{{ String(m).padStart(2, '0') }} 月</option></select>
         <select v-model="cat" class="sel"><option value="">科目：全部</option><option v-for="c in cats" :key="c" :value="c">{{ c }}</option></select>
         <select v-model="status" class="sel"><option value="">状态：全部</option><option value="pending">待收</option><option value="partial">部分核销</option><option value="overdue">逾期</option><option value="paid">已核销</option></select>
-        <input v-model="q" class="inp" style="width:190px" placeholder="搜索承租人 / 合同号 / 账单号…" />
+        <select v-model="entityName" class="sel"><option value="">主体：全部</option><option v-for="n in entityNames" :key="n" :value="n">{{ n }}</option></select>
+        <select v-model="accountTail" class="sel"><option value="">收款账号：全部</option><option v-for="a in accountTails" :key="a" :value="a">{{ a }}</option></select>
+        <input v-model="q" class="inp" style="width:190px" placeholder="搜索承租人 / 合同号 / 账单号 / 主体…" />
         <span style="margin-left:auto;font-size:12px;color:#8a96ad">命中 {{ shown.length }} / {{ bills.length }} 行</span>
       </div>
       <div class="card t">
         <table class="tb">
-          <thead><tr><th>承租人</th><th>合同</th><th>应付日</th><th>期间</th><th>科目</th><th class="num">应收</th><th class="num">已收</th><th class="num">未收</th><th>状态</th><th>操作</th></tr></thead>
+          <thead><tr><th>承租人</th><th>合同</th><th>合作主体</th><th>收款账号</th><th>税率（开票信息）</th><th>应付日</th><th>期间</th><th>科目</th><th class="num">应收（不含税）</th><th class="num">已收（不含税）</th><th class="num">未收（不含税）</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="b in pager.slice.value" :key="b.bill_no">
               <td>{{ b.tenant }}</td>
               <td class="mono"><a class="link" @click="router.push({ name: 'contract-detail', params: { no: b.contract_id } })">{{ b.contract_id }}</a></td>
+              <td>{{ dash((b as any).entity_name) }}</td>
+              <td class="mono">{{ dash((b as any).account_id) }}</td>
+              <td class="mono">{{ (b as any).tax_point != null ? `${+((b as any).tax_point * 100).toFixed(2)}%` : '—' }}</td>
               <td class="mono">{{ b.due_date }}</td><td class="mono">{{ b.period_from }} ~ {{ (b as any).period_to }}</td><td>{{ b.cat }}</td>
               <td class="num">{{ fmtMoney(b.amount) }}</td><td class="num">{{ fmtMoney(b.received) }}</td>
               <td class="num" :style="b.bill_status === 'overdue' ? 'color:var(--bad);font-weight:700' : ''">{{ fmtMoney(b.outstanding) }}</td>
               <td><span class="badge" :class="billStatus(b)[1]">{{ billStatus(b)[0] }}</span></td>
               <td class="op"><span v-if="b.outstanding > 0 && can('receivable.manage', 'full')" class="lnk" @click="payFor = b.bill_no">核销</span></td>
             </tr>
-            <tr v-if="!pager.slice.value.length"><td colspan="10" class="empty">{{ loading ? '载入中…' : '没有符合条件的账单' }}</td></tr>
+            <tr v-if="!pager.slice.value.length"><td colspan="13" class="empty">{{ loading ? '载入中…' : '没有符合条件的账单' }}</td></tr>
           </tbody>
         </table>
         <div style="display:flex;padding:9px 10px;border-top:1px solid var(--line);background:#f7f9fc;font-size:12px;font-weight:700">
-          <span style="flex:1">总计（筛选结果 {{ shown.length }} 行）</span>
+          <span style="flex:1">总计（不含税，筛选结果 {{ shown.length }} 行）</span>
           <span class="num mono" style="width:120px">{{ fmtMoney(sum('amount')) }}</span><span class="num mono" style="width:120px;color:var(--ok)">{{ fmtMoney(sum('received')) }}</span>
           <span class="num mono" style="width:120px;color:var(--bad)">{{ fmtMoney(sum('outstanding')) }}</span>
         </div>
@@ -99,7 +132,7 @@ async function exportXlsx() {
       <div class="card t" style="margin-top:14px">
         <div style="padding:12px 16px;border-bottom:1px solid var(--line);font-size:13.5px;font-weight:700">账龄分析（逾期未收，按筛选结果）</div>
         <table class="tb">
-          <thead><tr><th>账龄</th><th class="num">未收金额</th><th class="num">占比</th><th>催收阶段</th></tr></thead>
+          <thead><tr><th>账龄</th><th class="num">未收金额（不含税）</th><th class="num">占比</th><th>催收阶段</th></tr></thead>
           <tbody><tr v-for="a in aging" :key="a.label"><td>{{ a.label }}</td><td class="num">{{ fmtMoney(a.v) }}</td><td class="num">{{ a.pct }}%</td><td><span class="badge" :class="a.stage.startsWith('M1') ? 'b-warn' : 'b-bad'">{{ a.stage }}</span></td></tr></tbody>
         </table>
       </div>
@@ -107,3 +140,8 @@ async function exportXlsx() {
     <PayDialog v-if="payFor !== undefined" :bills="bills" :preselect="payFor ?? undefined" @close="payFor = undefined" @saved="reload" />
   </div>
 </template>
+
+<style scoped>
+.kpi .lf{font-size:10.5px;color:#8a96ad;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi .lf.on{color:var(--brand-dk);font-weight:600}
+</style>

@@ -2,8 +2,8 @@ from django.urls import path
 
 from . import views as v
 from . import views_changes as vc
-from . import views_dicts as vd
 from . import views_import as vi
+from . import views_master as vm
 
 urlpatterns = [
     path("contracts", v.ContractsView.as_view()),
@@ -15,10 +15,12 @@ urlpatterns = [
     path("changes", vc.ChangeListView.as_view()),
     path("changes/apply-due", vc.ChangeApplyDueView.as_view()),
     path("changes/<str:no>", vc.ChangeDetailView.as_view()),
+    path("contracts/<str:cid>/bills", vc.ContractBillsView.as_view()),
     path("receivables/<str:bill_no>/edit", vc.ReceivableEditView.as_view()),
     path("receivables/<str:bill_no>/edit/retry", vc.ReceivableEditRetryView.as_view()),
     path("contracts/<str:cid>/receipts", v.ContractReceiptsView.as_view()),
     path("contracts/<str:cid>/documents", v.DocumentsView.as_view()),
+    path("contracts/<str:cid>/documents/<str:doc_id>/file", v.DocumentFileView.as_view()),
     path("quotes/calc", v.QuoteCalcView.as_view()),
     path("receivables", v.ReceivablesView.as_view()),
     path("receipts/<int:rid>/reverse", v.ReceiptReverseView.as_view()),
@@ -34,7 +36,9 @@ urlpatterns = [
     path("units/<path:unit_id>/status", v.UnitStatusView.as_view()),
     path("units/<path:unit_id>", v.UnitDetailView.as_view()),
     path("agents", v.AgentsView.as_view()),
-    path("agents/agency-fee-rules", v.AgencyFeeRulesView.as_view()),
+    path("agents/<str:agent_id>/fee-rule", v.AgentFeeRuleView.as_view()),
+    path("agents/<str:agent_id>/status", v.AgentStatusView.as_view()),
+    path("agents/<str:agent_id>", v.AgentDetailView.as_view()),
     path("commissions", v.CommissionsView.as_view()),
     path("commissions/<str:settle_no>/<str:action>", v.CommissionActionView.as_view()),
     path("exits", v.ExitsView.as_view()),
@@ -51,10 +55,6 @@ urlpatterns = [
     path("reminders/scan", v.ReminderScanView.as_view()),
     path("reminders/<int:rid>/read", v.ReminderReadView.as_view()),
     path("approvals", v.ApprovalsView.as_view()),
-    path("dict-types", vd.DictTypesView.as_view()),
-    path("dict-types/<int:pk>", vd.DictTypeDetailView.as_view()),
-    path("dict-items", vd.DictItemsView.as_view()),
-    path("dict-items/<int:pk>", vd.DictItemDetailView.as_view()),
     path("imports", vi.ImportsView.as_view()),
     path("imports/<str:import_id>", vi.ImportDetailView.as_view()),
     path("imports/<str:import_id>/mapping", vi.ImportMappingView.as_view()),
@@ -64,6 +64,14 @@ urlpatterns = [
     path("reconciliations/<int:rid>/items/<int:idx>/confirm", vi.ReconciliationItemView.as_view()),
     path("reconciliations/<int:rid>/sign", vi.ReconciliationSignView.as_view()),
     path("pay-terms", v.PayTermsDictView.as_view()),
+    path("contracts/<str:cid>/billing", vm.ContractBillingView.as_view()),
+    # 基础数据：合作主体 / 收款账号 / 税率字典（只提供新增 / 编辑 / 停用，不提供删除）
+    path("entities", vm.EntitiesView.as_view()),
+    path("entities/<int:pk>", vm.EntityDetailView.as_view()),
+    path("bank-accounts", vm.BankAccountsView.as_view()),
+    path("bank-accounts/<int:pk>", vm.BankAccountDetailView.as_view()),
+    path("tax-rates", vm.TaxRatesView.as_view()),
+    path("tax-rates/<int:pk>", vm.TaxRateDetailView.as_view()),
     path("mp/home", v.MpHomeView.as_view()),
     path("mp/contracts", v.MpContractsView.as_view()),
     path("mp/contracts/<str:cid>", v.MpContractDetailView.as_view()),

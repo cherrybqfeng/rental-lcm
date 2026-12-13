@@ -269,18 +269,100 @@ def user_reset_password(request, user_id):
     return Response({"user_id": u.id, "username": u.username, "temp_password": temp}, status=200)
 
 
+DATA_SCOPES = ("全部", "本部门及下属", "本部门", "仅本人")
+
+
+def _role_item(r):
+    # 成员数须与权限解析口径一致：main_role 与 roles(m2m) 取并集、按人去重。
+    member_count = User.objects.filter(Q(main_role=r) | Q(roles__id=r.id)).distinct().count()
+    return {"role_id": r.id, "name": r.name, "is_system": r.is_system,
+            "description": r.description, "max_data_scope": r.max_data_scope,
+            "member_count": member_count}
+
+
 class RolesView(APIView):
-    perm_map = {"GET": "user.view"}
+    perm_map = {"GET": "user.view", "POST": "role.manage"}
 
     def get(self, request):
-        # 成员数须与权限解析口径一致：main_role 与 roles(m2m) 取并集、按人去重。
-        # 只数 m2m 会漏掉「仅设了主角色」的账号（如初始化脚本建的 admin），导致与账号总数不一致。
-        items = []
-        for r in Role.objects.all().order_by("id"):
-            member_count = User.objects.filter(Q(main_role=r) | Q(roles__id=r.id)).distinct().count()
-            items.append({"role_id": r.id, "name": r.name, "is_system": r.is_system,
-                          "description": r.description, "member_count": member_count})
-        return Response({"items": items})
+        return Response({"items": [_role_item(r) for r in Role.objects.all().order_by("id")]})
+
+    @transaction.atomic
+    def post(self, request):
+        reason = str(request.data.get("reason") or "").strip()
+        if not reason:
+            raise Invalid("请填写变更原因（写入审计）")
+        name = str(request.data.get("name") or "").strip()
+        if not name or len(name) > 32:
+            raise Invalid("角色名称须为 1–32 字")
+        if Role.objects.filter(name=name).exists():
+            raise Conflict("角色名称已存在")
+        scope = str(request.data.get("max_data_scope") or "全部")
+        if scope not in DATA_SCOPES:
+            raise Invalid("数据范围非法")
+        role = Role.objects.create(name=name, description=str(request.data.get("description") or "")[:200],
+                                   max_data_scope=scope, is_system=False)
+        audit(request, "新建", "role", role.id, before_after={"name": name, "max_data_scope": scope}, note=reason)
+        return Response(_role_item(role), status=201)
+
+
+class RoleDetailView(APIView):
+    perm_map = {"PUT": "role.manage", "DELETE": "role.manage"}
+
+    def _role(self, role_id):
+        role = Role.objects.filter(pk=role_id).first()
+        if not role:
+            raise ApiError("NOT_FOUND", "角色不存在", 404)
+        return role
+
+    @transaction.atomic
+    def put(self, request, role_id):
+        role = self._role(role_id)
+        reason = str(request.data.get("reason") or "").strip()
+        if not reason:
+            raise Invalid("请填写变更原因（写入审计）")
+        before = {}
+        if "name" in request.data:
+            name = str(request.data.get("name") or "").strip()
+            if not name or len(name) > 32:
+                raise Invalid("角色名称须为 1–32 字")
+            if name != role.name:
+                if role.is_system:
+                    raise Conflict("系统内置角色不可改名")
+                if Role.objects.filter(name=name).exclude(pk=role.id).exists():
+                    raise Conflict("角色名称已存在")
+                before["name"] = role.name
+                role.name = name
+        if "description" in request.data:
+            desc = str(request.data.get("description") or "")[:200]
+            if desc != role.description:
+                before["description"] = role.description
+                role.description = desc
+        if "max_data_scope" in request.data:
+            scope = str(request.data.get("max_data_scope") or "")
+            if scope not in DATA_SCOPES:
+                raise Invalid("数据范围非法")
+            if scope != role.max_data_scope:
+                before["max_data_scope"] = role.max_data_scope
+                role.max_data_scope = scope
+        if before:
+            role.save()
+        audit(request, "修改", "role", role.id, before_after=before, note=reason)
+        return Response(_role_item(role))
+
+    @transaction.atomic
+    def delete(self, request, role_id):
+        role = self._role(role_id)
+        reason = str(request.data.get("reason") or "").strip()
+        if not reason:
+            raise Invalid("请填写变更原因（写入审计）")
+        if role.is_system:
+            raise Conflict("系统内置角色不可删除")
+        if User.objects.filter(Q(main_role=role) | Q(roles__id=role.id)).exists():
+            raise Conflict("该角色下仍有成员，请先调整账号角色")
+        name = role.name
+        role.delete()
+        audit(request, "删除", "role", role_id, before_after={"name": name}, note=reason)
+        return Response(status=204)
 
 
 class RolePermsView(APIView):

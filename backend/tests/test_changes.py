@@ -236,3 +236,49 @@ def test_tenant_change_switches_party_keeps_bills(client_for, seed_units):
     assert _approve(admin, ch["no"]).status_code == 200
     assert Contract.objects.get(contract_no=no).tenant.tenant_id == "T-00002"
     assert [(b.bill_no, float(b.amount)) for b in bills(no)] == before_bills   # 账单不变
+
+
+def test_edit_bill_cat_and_add_cat_bill(client_for, seed_units):
+    """收款科目：逐期改科目留痕；手动新增科目账单计入合计；非法科目/状态/金额被拒。"""
+    from apps.core.models import AuditLog
+
+    admin, no = setup_contract(client_for, seed_units)
+    fin = client_for("财务", "fin_cat")
+    bs = bills(no)
+    url = lambda b: f"/api/v1/receivables/{b.bill_no}/edit"  # noqa: E731
+    b0 = bs[0]
+
+    # 逐期编辑改科目：非法科目拒绝，合法写入审计
+    assert fin.patch(url(b0), {"cat": "乱科目", "reason": "x"}, format="json").status_code == 422
+    r = fin.patch(url(b0), {"cat": "物业费", "reason": "科目调整"}, format="json")
+    assert r.status_code == 200, r.content
+    assert r.data["cat"] == "物业费"
+    log = AuditLog.objects.filter(ref_id=b0.bill_no, note="科目调整").latest("id")
+    assert log.before_after["before"]["cat"] == "房租"
+    assert log.before_after["after"]["cat"] == "物业费"
+
+    # 手动新增科目账单
+    add_url = f"/api/v1/contracts/{no}/bills"
+    assert fin.post(add_url, {"cat": "乱科目", "amount": 100, "due_date": "2026-10-05"}, format="json").status_code == 422
+    assert fin.post(add_url, {"cat": "水电费", "amount": -1, "due_date": "2026-10-05"}, format="json").status_code == 422
+    assert fin.post(add_url, {"cat": "水电费", "amount": 100, "due_date": "bad"}, format="json").status_code == 422
+    assert client_for("招商", "zs_cat_noedit").post(add_url, {"cat": "水电费", "amount": 100, "due_date": "2026-10-05"}, format="json").status_code == 403
+    before_total = float(Contract.objects.get(contract_no=no).plan_total)
+    r = admin.post(add_url, {"cat": "水电费", "amount": 250.5, "due_date": "2026-10-05", "grace_days": 5,
+                             "reason": "代收水电"}, format="json")
+    assert r.status_code == 201, r.content
+    assert r.data["cat"] == "水电费" and r.data["amount"] == 250.5
+    assert r.data["bill_no"].startswith("BL-202610-M")
+    new = Receivable.objects.get(bill_no=r.data["bill_no"])
+    assert new.grace_days == 5 and float(new.amount) == 250.5
+    assert abs(float(Contract.objects.get(contract_no=no).plan_total) - (before_total + 250.5)) < 0.01
+    assert AuditLog.objects.filter(ref_id=new.bill_no, action="新建", note="代收水电").exists()
+    # 账单号唯一：再新增同月同科目自动递增不撞号
+    r2 = admin.post(add_url, {"cat": "水电费", "amount": 10, "due_date": "2026-10-05"}, format="json")
+    assert r2.status_code == 201 and r2.data["bill_no"] != r.data["bill_no"]
+
+    # 合同状态不允许时拒绝（转退租中后不可编辑收款计划）
+    c = Contract.objects.get(contract_no=no)
+    c.lc = "vacating"
+    c.save(update_fields=["lc"])
+    assert admin.post(add_url, {"cat": "水电费", "amount": 10, "due_date": "2026-11-05"}, format="json").status_code == 409

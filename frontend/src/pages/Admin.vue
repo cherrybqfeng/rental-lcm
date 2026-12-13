@@ -33,78 +33,8 @@ const { loading, denied, reload } = usePage(async () => {
   Object.keys(dirty).forEach((k) => delete dirty[k])
   if (!selUser.value || !users.value.some((x) => x.user_id === selUser.value)) selUser.value = users.value[0]?.user_id ?? null
   await loadAudit()
-  await loadDictTypes()
 })
 
-// 字典管理
-const dictTypes = ref<Any[]>([])
-const dictItems = ref<Any[]>([])
-const selType = ref<number | null>(null)
-const curType = computed(() => dictTypes.value.find((x) => x.id === selType.value) ?? null)
-
-async function loadDictTypes() {
-  const res = await api('/dict-types')
-  dictTypes.value = res.items
-  if (!selType.value && dictTypes.value.length) selType.value = dictTypes.value[0].id
-  if (selType.value) await loadDictItems()
-}
-async function loadDictItems() {
-  if (!selType.value) { dictItems.value = []; return }
-  const res = await api(`/dict-items?type_code=${encodeURIComponent(curType.value?.code ?? '')}`)
-  dictItems.value = res.items
-}
-async function addDictType() {
-  const ok = await formAction({ title: '新增字典类型', submit: '保存', fields: [
-    { key: 'code', label: '编码', required: true, placeholder: '如：pay_terms' },
-    { key: 'name', label: '名称', required: true, placeholder: '如：付款方式' },
-    { key: 'description', label: '说明', full: true },
-    { key: 'sort_order', label: '排序', type: 'number', value: '0' } ] },
-    (v) => api('/dict-types', { method: 'POST', body: { ...v, sort_order: Number(v.sort_order) } }))
-  if (ok) await loadDictTypes()
-}
-async function editDictType(row: Any) {
-  const ok = await formAction({ title: '编辑字典类型', submit: '保存', fields: [
-    { key: 'id', label: 'ID', type: 'number', value: String(row.id), hidden: true },
-    { key: 'code', label: '编码', required: true, value: row.code },
-    { key: 'name', label: '名称', required: true, value: row.name },
-    { key: 'description', label: '说明', full: true, value: row.description },
-    { key: 'sort_order', label: '排序', type: 'number', value: String(row.sort_order) } ] },
-    (v) => api(`/dict-types/${row.id}`, { method: 'PUT', body: { ...v, sort_order: Number(v.sort_order) } }))
-  if (ok) await loadDictTypes()
-}
-async function deleteDictType(row: Any) {
-  if (!(await confirmBox(`确认删除字典类型「${row.name}」？其下所有字典项也会被删除。`))) return
-  await api(`/dict-types/${row.id}`, { method: 'DELETE' })
-  if (selType.value === row.id) selType.value = null
-  await loadDictTypes()
-}
-async function addDictItem() {
-  if (!selType.value) return
-  const ok = await formAction({ title: '新增字典项', submit: '保存', fields: [
-    { key: 'type_code', label: '字典类型', value: curType.value?.code ?? '', hidden: true },
-    { key: 'code', label: '编码', required: true, placeholder: '如：押一付一' },
-    { key: 'label', label: '显示文本', required: true, placeholder: '如：押一付一（押1付1）' },
-    { key: 'description', label: '说明', full: true },
-    { key: 'sort_order', label: '排序', type: 'number', value: '0' } ] },
-    (v) => api('/dict-items', { method: 'POST', body: { ...v, sort_order: Number(v.sort_order) } }))
-  if (ok) await loadDictItems()
-}
-async function editDictItem(row: Any) {
-  const ok = await formAction({ title: '编辑字典项', submit: '保存', fields: [
-    { key: 'id', label: 'ID', type: 'number', value: String(row.id), hidden: true },
-    { key: 'type_code', label: '字典类型', value: curType.value?.code ?? '', hidden: true },
-    { key: 'code', label: '编码', required: true, value: row.code },
-    { key: 'label', label: '显示文本', required: true, value: row.label },
-    { key: 'description', label: '说明', full: true, value: row.description },
-    { key: 'sort_order', label: '排序', type: 'number', value: String(row.sort_order) } ] },
-    (v) => api(`/dict-items/${row.id}`, { method: 'PUT', body: { ...v, sort_order: Number(v.sort_order) } }))
-  if (ok) await loadDictItems()
-}
-async function deleteDictItem(row: Any) {
-  if (!(await confirmBox(`确认删除「${row.label}」？`))) return
-  await api(`/dict-items/${row.id}`, { method: 'DELETE' })
-  await loadDictItems()
-}
 async function loadAudit() {
   try {
     const qs = new URLSearchParams({ page: String(auditPage.value), page_size: '20' })
@@ -153,6 +83,31 @@ async function savePerms() {
       }
       return true
     }, `已保存 ${n} 项权限变更`)
+  if (ok) await reload()
+}
+
+async function addRole() {
+  const ok = await formAction({ title: '新增角色', sub: '新角色默认无任何权限；创建后在矩阵中授权', submit: '创建角色', fields: [
+    { key: 'name', label: '角色名称', required: true, maxLength: 32, placeholder: '如：资产运营' },
+    { key: 'description', label: '说明', full: true, placeholder: '职责描述（选填）' },
+    { key: 'max_data_scope', label: '数据范围', type: 'select', value: '本部门', options: ['全部', '本部门及下属', '本部门', '仅本人'].map((x) => ({ value: x, label: x })) },
+    { key: 'reason', label: '变更原因', required: true, full: true, placeholder: '写入审计' }] },
+    (v) => api('/admin/roles', { method: 'POST', body: v }), '角色已创建')
+  if (ok) await reload()
+}
+async function editRole(r: Any) {
+  const ok = await formAction({ title: `编辑角色 · ${r.name}`, sub: r.is_system ? '系统内置角色不可改名；说明与数据范围可调整' : '角色改名后需重新授权；变更写入审计', submit: '保存', fields: [
+    { key: 'name', label: '角色名称', required: true, maxLength: 32, value: r.name, disabled: r.is_system },
+    { key: 'description', label: '说明', full: true, value: r.description ?? '' },
+    { key: 'max_data_scope', label: '数据范围', type: 'select', value: r.max_data_scope ?? '本部门', options: ['全部', '本部门及下属', '本部门', '仅本人'].map((x) => ({ value: x, label: x })) },
+    { key: 'reason', label: '变更原因', required: true, full: true, placeholder: '写入审计' }] },
+    (v) => api(`/admin/roles/${r.role_id}`, { method: 'PUT', body: v }), '角色已更新')
+  if (ok) await reload()
+}
+async function deleteRole(r: Any) {
+  const ok = await formAction({ title: `删除角色 · ${r.name}`, sub: '系统内置角色、或仍有成员的角色不可删除', submit: '确认删除', danger: true, fields: [
+    { key: 'reason', label: '变更原因', required: true, full: true, placeholder: '写入审计' }] },
+    (v) => api(`/admin/roles/${r.role_id}`, { method: 'DELETE', body: v }), '角色已删除')
   if (ok) await reload()
 }
 
@@ -207,7 +162,7 @@ async function setStatus(u: Any, action: 'disable' | 'enable' | 'unlock', label:
     <div v-if="denied" class="denied">当前角色无权查看系统管理。</div>
     <template v-else>
       <div class="tabs">
-        <span v-for="[k, n] in [['acct', '账号管理'], ['role', '角色与权限'], ['perm', '权限项'], ['dict', '字典'], ['policy', '登录与安全策略'], ['audit', '变更留痕']]" :key="k" class="t" :class="{ on: tab === k }" @click="tab = k">{{ n }}</span>
+        <span v-for="[k, n] in [['acct', '账号管理'], ['role', '角色与权限'], ['perm', '权限项'], ['policy', '登录与安全策略'], ['audit', '变更留痕']]" :key="k" class="t" :class="{ on: tab === k }" @click="tab = k">{{ n }}</span>
       </div>
 
       <!-- 账号 -->
@@ -268,12 +223,20 @@ async function setStatus(u: Any, action: 'disable' | 'enable' | 'unlock', label:
       <div v-show="tab === 'role'">
         <div v-if="dirtyN" class="warnbar" style="margin-bottom:12px">有 {{ dirtyN }} 项权限变更未保存（保存后即时生效并写入审计）</div>
         <div class="grid2o">
-          <div class="card"><h3>角色（{{ roles.length }}）</h3>
+          <div class="card">
+            <div style="display:flex;align-items:center;gap:8px"><h3>角色（{{ roles.length }}）</h3><button v-if="canRole" class="btn btn-o btn-s" style="margin-left:auto" @click="addRole">＋ 新增角色</button></div>
             <div style="display:flex;flex-direction:column;gap:8px">
               <div v-for="r in roles" :key="r.role_id" class="rc" :class="{ on: hiRole === r.name }" @click="hiRole = hiRole === r.name ? '' : r.name">
                 <div style="display:flex;align-items:center;gap:8px"><b style="font-size:12.5px">{{ r.name }}</b><span v-if="r.is_system" class="badge b-gray">系统内置 · 不可删除</span></div>
                 <div style="font-size:11px;color:#5b6673;margin-top:2px">{{ dash(r.description) }}</div>
-                <div style="font-size:11px;color:#8a96ad;margin-top:3px">成员 {{ r.member_count }} 人</div>
+                <div style="display:flex;align-items:center;gap:8px;margin-top:3px">
+                  <span style="font-size:11px;color:#8a96ad">成员 {{ r.member_count }} 人</span>
+                  <span v-if="r.max_data_scope" style="font-size:11px;color:#8a96ad">· {{ r.max_data_scope }}</span>
+                  <template v-if="canRole">
+                    <button class="btn btn-o btn-s" style="margin-left:auto" @click.stop="editRole(r)">编辑</button>
+                    <button class="btn btn-o btn-s" :disabled="r.is_system" @click.stop="deleteRole(r)">删除</button>
+                  </template>
+                </div>
               </div>
             </div>
           </div>
@@ -320,57 +283,6 @@ async function setStatus(u: Any, action: 'disable' | 'enable' | 'unlock', label:
           <tr><td><b>登录限流</b></td><td>同一 IP 20 次 / 分钟（网关另有限流）</td></tr>
         </tbody></table>
         <div style="font-size:11.5px;color:#8a96ad;margin-top:10px">策略项的在线修改（含双人复核）、IP 白名单、双因素 TOTP 校验尚未实现。</div>
-      </div>
-
-      <!-- 字典 -->
-      <div v-show="tab === 'dict'">
-        <div class="grid2" style="gap:14px">
-          <div class="card">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-              <h3>字典类型（{{ dictTypes.length }}）</h3>
-              <button v-if="can('admin.manage', 'full')" class="btn btn-p btn-s" @click="addDictType">＋ 新增类型</button>
-            </div>
-            <table class="tb">
-              <thead><tr><th>编码</th><th>名称</th><th>说明</th><th>状态</th><th>排序</th><th>操作</th></tr></thead>
-              <tbody>
-                <tr v-for="row in dictTypes" :key="row.id" :class="{ on: selType === row.id }" style="cursor:pointer" @click="selType = row.id; loadDictItems()">
-                  <td class="mono">{{ row.code }}</td><td><b>{{ row.name }}</b></td>
-                  <td>{{ dash(row.description) }}</td>
-                  <td><span class="badge" :class="row.is_active ? 'b-ok' : 'b-gray'">{{ row.is_active ? '启用' : '停用' }}</span></td>
-                  <td class="num">{{ row.sort_order }}</td>
-                  <td class="op">
-                    <span v-if="can('admin.manage', 'full')" class="lnk" @click.stop="editDictType(row)">编辑</span>
-                    <span v-if="can('admin.manage', 'full')" class="lnk" style="margin-left:8px" @click.stop="deleteDictType(row)">删除</span>
-                  </td>
-                </tr>
-                <tr v-if="!dictTypes.length"><td colspan="6" class="empty">暂无字典类型</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="card">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-              <h3>{{ curType ? curType.name : '字典项' }}（{{ dictItems.length }}）</h3>
-              <button v-if="can('admin.manage', 'full') && curType" class="btn btn-p btn-s" @click="addDictItem">＋ 新增项</button>
-            </div>
-            <div v-if="!curType" class="empty" style="padding:30px 0;text-align:center">请先在左侧选择一个字典类型</div>
-            <table v-else class="tb">
-              <thead><tr><th>编码</th><th>显示文本</th><th>说明</th><th>状态</th><th>排序</th><th>操作</th></tr></thead>
-              <tbody>
-                <tr v-for="row in dictItems" :key="row.id">
-                  <td class="mono">{{ row.code }}</td><td><b>{{ row.label }}</b></td>
-                  <td>{{ dash(row.description) }}</td>
-                  <td><span class="badge" :class="row.is_active ? 'b-ok' : 'b-gray'">{{ row.is_active ? '启用' : '停用' }}</span></td>
-                  <td class="num">{{ row.sort_order }}</td>
-                  <td class="op">
-                    <span v-if="can('admin.manage', 'full')" class="lnk" @click="editDictItem(row)">编辑</span>
-                    <span v-if="can('admin.manage', 'full')" class="lnk" style="margin-left:8px" @click="deleteDictItem(row)">删除</span>
-                  </td>
-                </tr>
-                <tr v-if="!dictItems.length"><td colspan="6" class="empty">暂无字典项</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
       </div>
 
       <!-- 变更留痕 -->

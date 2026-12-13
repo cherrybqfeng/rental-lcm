@@ -42,6 +42,35 @@ def test_free_rent_uses_escalated_rent():
     assert r.total_concession == (y1 + y2 / 12 * 3).quantize(D("0.01"))
 
 
+def test_property_and_free_period_are_included():
+    """免租期按日期逐日折让，物业费独立于租金测算；物业减免只作用于免租期。"""
+    common = dict(
+        area=500, list_price="2.5", start=date(2025, 3, 1), end=date(2028, 2, 28),
+        escalation=D("0.05"), prop_unit_price="5.5", prop_area=500,
+        prop_start=date(2025, 3, 1), prop_end=date(2028, 2, 28),
+        free_start=date(2025, 3, 1), free_end=date(2025, 4, 30),
+    )
+    r = calc_quote(**common, concessions=[Concession("物业减免")])
+    assert r.monthly_rent == D("38020.83")
+    assert r.prop_monthly == D("2750.00") and r.prop_days == 1095
+    assert r.prop_receivable == D("100375.00")
+    assert r.prop_concession == D("5591.67")  # 61 天 × 2750 / 30
+    assert r.free_rent_days == 61 and r.free_rent_amount == D("76250.00")
+    assert r.rent_concession == D("76250.00")  # 物业减免不计入租金折让
+    assert r.total_receivable == D("1538703.13")
+    assert r.total_concession == D("81841.67")
+    assert r.net_total == D("1456861.46")
+
+    # 默认口径：免租只免房租，不选「物业减免」则物业费不折让
+    plain = calc_quote(**common, concessions=[])
+    assert plain.prop_concession == D(0)
+    assert plain.total_receivable == r.total_receivable
+
+    # 免租期日期优先，忽略「免租 N 个月」标签，避免重复折让
+    both = calc_quote(**common, concessions=[Concession("免租", months=3), Concession("物业减免")])
+    assert both.rent_concession == D("76250.00")
+
+
 def test_state_machine_forbids_shortcuts():
     sm.check("leasing", "vacating")
     sm.check("vacating", "leasing", prev_lc="leasing")  # 取消退租

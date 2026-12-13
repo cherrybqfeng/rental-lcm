@@ -19,6 +19,7 @@ export const routes = [
   { path: '/exits', name: 'exits', component: () => import('./pages/Exits.vue') },
   { path: '/reminders', name: 'reminders', component: () => import('./pages/Reminders.vue') },
   { path: '/admin', name: 'admin', component: () => import('./pages/Admin.vue') },
+  { path: '/master-data', name: 'master-data', component: () => import('./pages/MasterData.vue') },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
 

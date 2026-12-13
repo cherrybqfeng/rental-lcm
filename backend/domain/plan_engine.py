@@ -1,7 +1,7 @@
 """收款计划生成：按 pay_terms（押 X 付 Y）切期，逐期金额 = Σ 当期各租赁年日租金 × 面积 × 天数。
 
-规则：免租期不出账单（计划从 rent_start 起）；首期 period_from = rent_start；
-      应付日 = 每期首月 5 日；金额合计须等于 plan_total（否则 422 阻断）。
+规则：计划从「生效日」起，覆盖免租期；免租期可选「金额为 0」或「折让摊到各期」；
+      应付日 = 每期首月 5 日；金额合计须等于 plan_total。
 """
 from __future__ import annotations
 
@@ -54,15 +54,15 @@ def period_amount(area, rates, pf: date, pt: date) -> Decimal:
 
 
 def generate_plan(area, price, rent_start: date, end_date: date, pay_terms: str,
-                  escalation=0, cap=None, base="上一年度租金", start_date: date | None = None, cycle_months: int | None = None) -> list[dict]:
-    """生成收款计划。
-    默认从 rent_start 起，按 pay_terms 中的周期切分；
-    若显式传入 start_date / cycle_months，则覆盖默认值（用于手动调整）。
+                  escalation=0, cap=None, base="上一年度租金", start_date: date | None = None,
+                  cycle_months: int | None = None, clamp_start: bool = True) -> list[dict]:
+    """生成收款计划。默认从 rent_start 起；显式 start_date / cycle_months 覆盖默认值。
+    clamp_start=False 时允许从早于 rent_start 的「生效日」起算（用于免租期处理模式）。
     """
     _, default_cycle = parse_pay_terms(pay_terms)
     cycle = cycle_months if cycle_months is not None else default_cycle
     start = start_date if start_date is not None else rent_start
-    if start < rent_start:
+    if clamp_start and start < rent_start:
         start = rent_start
     if start > end_date:
         return []
@@ -83,6 +83,50 @@ def periods_between(area, rates, start: date, end_date: date, cycle: int, seq0: 
         })
         cur, seq = pt + timedelta(days=1), seq + 1
     return periods
+
+
+def periods_with_zero_free(area, rates, start: date, end_date: date, cycle: int,
+                           free_start: date | None, free_end: date | None, seq0: int = 1) -> list[dict]:
+    """从 start 切期；免租期单独成期且金额为 0，期号顺延。"""
+    base = periods_between(area, rates, start, end_date, cycle, seq0)
+    if not (free_start and free_end and free_end >= free_start):
+        return base
+    out, seq = [], seq0
+    for p in base:
+        pieces = [(p["period_from"], p["period_to"])]
+        split = []
+        for a, b in pieces:
+            if b < free_start or a > free_end:
+                split.append((a, b))
+            else:
+                if a < free_start:
+                    split.append((a, free_start - timedelta(days=1)))
+                split.append((max(a, free_start), min(b, free_end)))
+                if b > free_end:
+                    split.append((free_end + timedelta(days=1), b))
+        for a, b in split:
+            if a > b:
+                continue
+            free_hit = free_start <= a <= free_end
+            out.append({"seq": seq, "period_from": a, "period_to": b, "due_date": p["due_date"],
+                        "amount": D(0) if free_hit else period_amount(area, rates, a, b)})
+            seq += 1
+    return [{**p, "amount": q2(p["amount"])} for p in out]
+
+
+def spread_free_concession(periods: list[dict], free_amount: Decimal) -> list[dict]:
+    """把免租折让按比例摊到各期，末期吸收四舍五入尾差。"""
+    gross = plan_total(periods)
+    if gross <= 0 or free_amount <= 0:
+        return periods
+    target = q2(gross - free_amount)
+    factor = target / gross
+    out, running = [], D(0)
+    for i, p in enumerate(periods):
+        amt = q2(target - running) if i == len(periods) - 1 else q2(D(p["amount"]) * factor)
+        running += amt
+        out.append({**p, "amount": amt})
+    return out
 
 
 def plan_total(periods) -> Decimal:

@@ -9,7 +9,11 @@ from rest_framework.views import APIView
 from apps.core.audit import audit
 from apps.core.errors import ApiError, Conflict, Illegal, Invalid
 
+from domain.money import D, q2
+
 from . import changes as chg
+from .billing import create_tax_bill
+from .constants import CATS
 from .models import Change, Receivable
 from .services import d, get_contract, paginate, receivable_item
 
@@ -97,8 +101,63 @@ class ChangeApplyDueView(APIView):
         return Response({"applied": done})
 
 
+class ContractBillsView(APIView):
+    """收款计划手动新增科目账单（物业费 / 水电费 / 押金等）。"""
+    perm_map = {"POST": "plan.edit_unreconciled"}
+
+    @transaction.atomic
+    def post(self, request, cid):
+        c = get_contract(cid)
+        if c.lc not in ("leasing", "amended", "signed", "expired"):
+            raise Conflict("该合同当前状态不可编辑收款计划")
+        body = request.data
+        cat = str(body.get("cat") or "").strip()
+        if cat not in CATS:
+            raise Invalid(f"收款科目须为：{' / '.join(CATS)}")
+        try:
+            amount = q2(D(str(body.get("amount"))))
+        except Exception:
+            raise Invalid("应收金额须为数字") from None
+        if amount <= 0:
+            raise Invalid("应收金额须大于 0")
+        try:
+            due = date.fromisoformat(str(body.get("due_date")))
+        except ValueError:
+            raise Invalid("应付日格式须为 YYYY-MM-DD") from None
+        try:
+            seq = max((b.seq for b in c.receivables.all()), default=0) + 1
+        except AttributeError:
+            seq = 1
+        # 账单号：BL-YYYYMM-MxxxNN，9 段前缀区分手动新增，循环确保唯一
+        ym = due.strftime("%Y%m")
+        n = 1
+        while True:
+            bill_no = f"BL-{ym}-M{c.id:03d}{n:02d}"
+            if not Receivable.objects.filter(bill_no=bill_no).exists():
+                break
+            n += 1
+        grace = int(body.get("grace_days") or 0)
+        if not 0 <= grace <= 60:
+            raise Invalid("宽限天数须在 0–60 之间")
+        b = Receivable.objects.create(
+            bill_no=bill_no, contract=c, seq=seq, period_from=due, period_to=due,
+            due_date=due, grace_days=grace, cat=cat, amount=amount,
+            tax_point=c.tax_point, account_tail=c.account_tail,
+            entity_name=c.entity_name, entity_credit_code=c.entity.credit_code if c.entity_id else "")
+        tax = create_tax_bill(b) if cat == "房租" else None
+        # 计入计划合计（房租附带的税金一并计入）
+        c.plan_total = (D(str(c.plan_total)) if c.plan_total is not None else D(0)) + amount + (tax.amount if tax else D(0))
+        c.save(update_fields=["plan_total"])
+        audit(request, "新建", "bill", bill_no,
+              before_after={"after": {"cat": cat, "amount": float(amount), "due_date": due.isoformat()}},
+              note=body.get("reason") or f"新增科目账单 {cat}")
+        out = receivable_item(b)
+        out["plan_total"] = float(c.plan_total)
+        return Response(out, status=201)
+
+
 class ReceivableEditView(APIView):
-    """收款计划逐期编辑（未核销期次）：应付日 / 金额 / 宽限天数，须填原因，前后值留痕。"""
+    """收款计划逐期编辑（未核销期次）：应付日 / 金额 / 宽限天数 / 收款科目，须填原因，前后值留痕。"""
     perm_map = {"PATCH": "plan.edit_unreconciled"}
 
     @transaction.atomic

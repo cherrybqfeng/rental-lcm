@@ -43,7 +43,7 @@ function concession(c: Any): { text: string; cls: string } | null {
 
 function exportCsv() {
   downloadBlob(`合同目录-${todayLocal()}.csv`, toCsv(
-    ['合同号', '承租人', '房号', '面积㎡', '月租金', '起租日', '到期日', '状态', '未收'],
+    ['合同号', '承租人', '房号', '面积㎡', '月租金（不含税）', '起租日', '到期日', '状态', '未收（不含税）'],
     items.value.map((c) => [c.contract_no, c.tenant, c.unit_summary, c.area, c.monthly_rent, c.rent_start, c.end_date, lcLabel(c.lc)[0], c.outstanding])))
 }
 </script>
@@ -73,7 +73,7 @@ function exportCsv() {
       </div>
       <div class="card t">
         <table class="tb">
-          <thead><tr><th>合同号</th><th>承租人</th><th>房号</th><th class="num">面积 ㎡</th><th class="num">月租金</th><th>起租日</th><th>到期日</th><th>状态</th><th>让利</th><th>操作</th></tr></thead>
+          <thead><tr><th>合同号</th><th>承租人</th><th>房号</th><th class="num">面积 ㎡</th><th class="num">月租金（不含税）</th><th>起租日</th><th>到期日</th><th>状态</th><th>让利（不含税）</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="c in pager.slice.value" :key="c.contract_no" class="row-click" @click="router.push({ name: 'contract-detail', params: { no: c.contract_no } })">
               <td class="mono">{{ c.contract_no }}<span v-if="c.contract_no?.endsWith('-temp')" class="badge b-warn" style="margin-left:6px">临时</span></td><td>{{ c.tenant }}</td><td class="mono">{{ c.unit_summary }}</td>

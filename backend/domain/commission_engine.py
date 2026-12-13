@@ -14,7 +14,7 @@ class NeedManualConfirm(Exception):
 
 @dataclass
 class AgencyRule:
-    months: Decimal = D("1.5")  # 全局 V3
+    months: Decimal = D("1.5")  # 中介机构独立配置的默认值
     renew_pct: Decimal = D("0.5")  # 续约 = 首签 50%
     gap_days: int = 90
 

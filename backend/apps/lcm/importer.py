@@ -14,6 +14,7 @@ from django.utils import timezone
 
 from domain.money import D, q2
 
+from .constants import CATS
 from .models import Building, Contract, ContractUnit, ImportBatch, Receipt, Receivable, Tenant, Unit
 
 MAX_ROWS = 5000
@@ -48,7 +49,6 @@ FIELDS = {
 }
 LC_MAP = {"在租": "leasing", "履约中": "leasing", "已到期": "expired", "到期": "expired", "退租中": "vacating",
           "已终止": "terminated", "已退租": "terminated", "终止": "terminated", "已签约": "signed"}
-CATS = {"房租", "物业费", "押金", "水电费", "税金", "风口费", "其他"}
 
 
 class ImportError_(Exception):

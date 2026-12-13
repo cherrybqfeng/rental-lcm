@@ -38,8 +38,8 @@ class Command(BaseCommand):
                               kyc_status="通过", credit_level="A", contact="赵财务", phone="13900001111")
         Tenant.objects.create(tenant_id="T-00003", name="客户C", tenant_type="公司", kyc_status="拒绝", credit_level="C",
                               contact="陈对接", phone="13700002222")
-        ag = Agent.objects.create(agent_id="A-001", agent="XX代理", agent_type="中介机构", settle_cycle="季结", protection_days=180)
-        c.post("/api/v1/agents/agency-fee-rules", {"effective_from": "2024-01-01", "months": 1.5, "renew_pct": 50}, format="json")
+        ag = Agent.objects.create(agent_id="A-001", agent="XX代理", agent_type="中介机构", settle_cycle="季结", protection_days=180,
+                                  fee_months="1.50", fee_renew_pct="50.00", fee_gap_days=90)
 
         def lease(tenant, unit, area, start, end, price, agent=None, sign="2025-02-18", free=("2025-02-26", "2025-02-28")):
             p = {"tenant_id": tenant.tenant_id, "units": [{"unit_id": unit, "rent_area": area}], "sign_date": sign,

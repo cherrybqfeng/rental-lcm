@@ -65,7 +65,7 @@ async function save(more: boolean) {
     <div class="modal modal-wide" role="dialog" aria-modal="true">
       <div class="m-head">
         <span class="t">登记收款</span>
-        <span style="font-size:11.5px;color:#8a96ad;margin-left:10px">登记到账金额并核销对应应收账单 · 一笔记账可拆多笔核销</span>
+        <span style="font-size:11.5px;color:#8a96ad;margin-left:10px">登记到账金额（不含税）并核销对应应收账单 · 一笔记账可拆多笔核销</span>
         <span class="x" @click="emit('close')">✕</span>
       </div>
       <div class="m-body">
@@ -91,7 +91,7 @@ async function save(more: boolean) {
             <div class="f-sec"><span class="no">2</span>收款信息</div>
             <div class="f-grid" style="grid-template-columns:1fr 1fr">
               <div><label>收款日期<span class="req">*</span></label><input v-model="f.date" /></div>
-              <div><label>收款金额（元）<span class="req">*</span></label><input v-model="f.amount" inputmode="decimal" /></div>
+              <div><label>收款金额（元，不含税）<span class="req">*</span></label><input v-model="f.amount" inputmode="decimal" /></div>
               <div><label>收款方式<span class="req">*</span></label>
                 <select v-model="f.method"><option>银行转账</option><option>支票</option><option>微信支付</option><option>支付宝</option><option>现金</option><option>银行代扣</option></select></div>
               <div><label>银行流水号 / 凭证号</label><input v-model="f.voucher" placeholder="如 2026102300xxxx" /></div>
@@ -100,7 +100,7 @@ async function save(more: boolean) {
             </div>
             <div class="f-sec"><span class="no">3</span>核销分配预览</div>
             <table class="tb">
-              <thead><tr><th>账单</th><th class="num">未收</th><th class="num">本次核销</th><th>核销后</th></tr></thead>
+              <thead><tr><th>账单</th><th class="num">未收（不含税）</th><th class="num">本次核销（不含税）</th><th>核销后</th></tr></thead>
               <tbody>
                 <tr v-for="a in plan" :key="a.bill.bill_no">
                   <td class="mono">{{ a.bill.contract_id }} {{ a.bill.cat }} {{ a.bill.period_from ?? a.bill.due_date }}</td>

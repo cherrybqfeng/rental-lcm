@@ -26,6 +26,7 @@ DATABASES = {
 # ── 文档存储：mongomock ──
 MONGO_URL = "mongomock://localhost"
 MONGO_DB = "rental_lcm_docs"
+PERSIST_MOCK_DOCS = True  # 附件落到 backend/mongomock-files.json，重启后仍可下载
 
 # ── 静态文件：whitenoise（Django 直接托管前端 dist/）──
 STATIC_URL = "static/"

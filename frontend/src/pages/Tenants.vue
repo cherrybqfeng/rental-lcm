@@ -69,7 +69,7 @@ async function toggleBlack(t: Any) {
   if (ok) await reload()
 }
 function exportCsv() {
-  downloadBlob(`客户-${todayLocal()}.csv`, toCsv(['客户编号', '名称', '类型', '联系人', '电话', '等级', '准入', '合同数', '未收', '黑名单'],
+  downloadBlob(`客户-${todayLocal()}.csv`, toCsv(['客户编号', '名称', '类型', '联系人', '电话', '等级', '准入', '合同数', '未收（不含税）', '黑名单'],
     shown.value.map((t) => [t.tenant_id, t.name, t.tenant_type, t.contact, t.phone, t.credit_level, t.kyc_status, t.contract_count, t.outstanding, t.blacklist_flag ? '是' : ''])))
 }
 </script>
@@ -97,7 +97,7 @@ function exportCsv() {
       <div class="grid2o">
         <div class="card t">
           <table class="tb">
-            <thead><tr><th>客户</th><th>类型</th><th>主要联系人</th><th>等级</th><th class="num">合同</th><th class="num">未收</th></tr></thead>
+            <thead><tr><th>客户</th><th>类型</th><th>主要联系人</th><th>等级</th><th class="num">合同</th><th class="num">未收（不含税）</th></tr></thead>
             <tbody>
               <tr v-for="t in pager.slice.value" :key="t.tenant_id" class="row-click" :style="selected?.tenant_id === t.tenant_id ? 'background:#eef4ff' : ''" @click="select(t)">
                 <td><b>{{ t.name }}</b> <span v-if="t.blacklist_flag" class="badge b-bad">黑名单</span><div class="mono" style="color:#8a96ad;font-size:10.5px">{{ t.tenant_id }}</div></td>
@@ -131,7 +131,7 @@ function exportCsv() {
               <tbody><tr v-for="(ct, i) in detail.contacts" :key="i"><td>{{ ct.name }}</td><td>{{ ct.role }}</td><td class="mono">{{ ct.phone }}</td></tr>
                 <tr v-if="!detail.contacts.length"><td colspan="3" class="empty">{{ selected.contact ? `${selected.contact} ${selected.phone}` : '暂无联系人' }}</td></tr></tbody></table>
             <h4 style="margin:14px 0 6px">合同</h4>
-            <table class="tb"><thead><tr><th>合同号</th><th>房号</th><th class="num">月租金</th><th>状态</th></tr></thead>
+            <table class="tb"><thead><tr><th>合同号</th><th>房号</th><th class="num">月租金（不含税）</th><th>状态</th></tr></thead>
               <tbody><tr v-for="c in contracts" :key="c.contract_no" class="row-click" @click="router.push({ name: 'contract-detail', params: { no: c.contract_no } })">
                 <td class="mono">{{ c.contract_no }}</td><td class="mono">{{ c.unit_summary }}</td><td class="num">{{ fmtMoney(c.monthly_rent) }}</td><td><span class="badge" :class="lcLabel(c.lc)[1]">{{ lcLabel(c.lc)[0] }}</span></td></tr>
                 <tr v-if="!contracts.length"><td colspan="4" class="empty">暂无合同</td></tr></tbody></table>

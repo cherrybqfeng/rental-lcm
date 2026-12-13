@@ -17,5 +17,6 @@ urlpatterns = [
     path("admin/users/<int:user_id>", views.user_update),
     path("admin/roles", views.RolesView.as_view()),
     path("admin/roles/<int:role_id>/permissions", views.RolePermsView.as_view()),
+    path("admin/roles/<int:role_id>", views.RoleDetailView.as_view()),
     path("admin/audit-logs", views.AuditLogsView.as_view()),
 ]

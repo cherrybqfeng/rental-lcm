@@ -1,4 +1,6 @@
 """业务模型。金额一律 DECIMAL(14,2)，单价 4 位小数，禁止浮点；删除用标记，不物理删除。"""
+from decimal import Decimal
+
 from django.db import models
 
 M = dict(max_digits=14, decimal_places=2)
@@ -49,6 +51,20 @@ class BankAccount(models.Model):
     is_valid = models.BooleanField(default=True)
 
 
+class TaxRate(models.Model):
+    """税率字典：可添加 / 编辑 / 停用；停用后不可被新合同选择，历史账单快照不受影响。"""
+    code = models.CharField(max_length=16, unique=True)  # 如 T6
+    label = models.CharField(max_length=32)  # 如 增值税 6%
+    rate = models.DecimalField(max_digits=5, decimal_places=4)  # 存小数：0.06 = 6%
+    description = models.CharField(max_length=200, blank=True)
+    is_valid = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["sort_order", "code"]
+
+
 class Tenant(models.Model):
     tenant_id = models.CharField(max_length=16, unique=True)  # T-NNNNN
     name = models.CharField(max_length=128, db_index=True)
@@ -88,16 +104,13 @@ class Agent(models.Model):
     settle_cycle = models.CharField(max_length=4, default="季结")
     is_exclusive = models.BooleanField(default=False)
     protection_days = models.PositiveSmallIntegerField(default=180)
-
-
-class AgencyFeeRule(models.Model):
-    """全局中介费规则：按版本新增，旧版留存；同一时点只能有一条生效。"""
-    version_no = models.PositiveIntegerField()
-    months = models.DecimalField(max_digits=4, decimal_places=2)
-    renew_pct = models.DecimalField(max_digits=5, decimal_places=2, default=50)
-    gap_days = models.PositiveSmallIntegerField(default=90)
-    effective_from = models.DateField()
-    effective_to = models.DateField(null=True, blank=True)
+    # 中介费规则：每个中介独立配置，历史计提单保留出单时的金额与月数
+    fee_months = models.DecimalField(max_digits=4, decimal_places=2, default=Decimal("1.50"))
+    fee_renew_pct = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("50.00"))
+    fee_gap_days = models.PositiveSmallIntegerField(default=90)
+    # 合作状态与软删除：停用后不可被新合同选择；有业务记录的中介只能停用不能删除
+    is_active = models.BooleanField(default=True)
+    is_deleted = models.BooleanField(default=False)
 
 
 class PayTermsDict(models.Model):
@@ -147,13 +160,21 @@ class Contract(models.Model):
     deposit_months = models.DecimalField(max_digits=3, decimal_places=1, default=3)
     deposit_amount = models.DecimalField(**M)
     pay_terms = models.CharField(max_length=8, default="押三付三")
-    prop_price_month = models.DecimalField(null=True, blank=True, **P)
+    prop_unit_price = models.DecimalField(null=True, blank=True, **P)  # 物业单价（元/㎡/月，不含税）
+    prop_area = models.DecimalField(null=True, blank=True, **M)        # 物业计算面积（㎡）
+    prop_price_month = models.DecimalField(null=True, blank=True, **P)  # 派生：物业单价 × 计算面积
+    prop_start_date = models.DateField(null=True, blank=True)  # 物业起算日
+    prop_end_date = models.DateField(null=True, blank=True)    # 物业到期日，默认同租期到期日
     rent_free_mode = models.CharField(max_length=8, blank=True)
     rent_free_clawback = models.CharField(max_length=8, blank=True)
     rent_concessions = models.JSONField(default=list)
     # 快照（主数据调整不追溯）
+    entity = models.ForeignKey(Entity, null=True, blank=True, on_delete=models.PROTECT)  # 合作主体；快照字段见 entity_name
+    entity_name = models.CharField(max_length=128, blank=True)  # 签约时主体名称快照
+    tax_rate = models.ForeignKey(TaxRate, null=True, blank=True, on_delete=models.PROTECT)  # 独立税率字典（覆盖主体默认税率）
     tax_point = models.DecimalField(max_digits=5, decimal_places=4, default=0)
-    tax_included = models.BooleanField(default=False)
+    tax_included = models.BooleanField(default=False)  # 历史字段：已停用，金额口径固定为不含税
+    need_invoice = models.BooleanField(default=False)  # 是否开票（开票信息标识，不改变不含税金额口径）
     account = models.ForeignKey(BankAccount, null=True, blank=True, on_delete=models.PROTECT)
     # 简化：收款账号快照仅存末 4 位，避免在合同上扩散账号全文
     account_tail = models.CharField(max_length=4, blank=True)
@@ -220,6 +241,10 @@ class Receivable(models.Model):
     received = models.DecimalField(default=0, **M)
     tax_point = models.DecimalField(max_digits=5, decimal_places=4, default=0)
     account_tail = models.CharField(max_length=4, blank=True)
+    entity_name = models.CharField(max_length=128, blank=True)  # 出账时合作主体名称快照
+    entity_credit_code = models.CharField(max_length=18, blank=True)  # 出账时统一社会信用代码快照
+    source_bill = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="tax_bills", help_text="税金账单对应的房租账单")
     paid_date = models.DateField(null=True, blank=True)
     invoice_no = models.CharField(max_length=32, blank=True)
     void = models.BooleanField(default=False)  # 作废不删
@@ -359,34 +384,3 @@ class Reconciliation(models.Model):
     signed_by = models.CharField(max_length=64, blank=True)
     signed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
-
-
-class DictType(models.Model):
-    """字典类型：如 unit_status、tenant_type、pay_terms 等。"""
-    code = models.CharField(max_length=32, unique=True, help_text="内部编码，如 unit_status")
-    name = models.CharField(max_length=64, help_text="显示名称，如 房号状态")
-    description = models.CharField(max_length=200, blank=True)
-    is_active = models.BooleanField(default=True)
-    sort_order = models.PositiveSmallIntegerField(default=0)
-    created_at = models.DateTimeField(auto_now_add=True)
-
-    class Meta:
-        ordering = ["sort_order", "code"]
-
-
-class DictItem(models.Model):
-    """字典项：属于某个 DictType。"""
-    type = models.ForeignKey(DictType, on_delete=models.CASCADE, related_name="items")
-    code = models.CharField(max_length=64, help_text="值编码，如 在租")
-    label = models.CharField(max_length=128, help_text="显示文本，如 在租")
-    description = models.CharField(max_length=200, blank=True)
-    is_active = models.BooleanField(default=True)
-    sort_order = models.PositiveSmallIntegerField(default=0)
-    created_at = models.DateTimeField(auto_now_add=True)
-    # 扩展字段：用于付款方式等需要额外属性的字典类型
-    deposit_months = models.PositiveSmallIntegerField(null=True, blank=True, help_text="押金月数")
-    cycle_months = models.PositiveSmallIntegerField(null=True, blank=True, help_text="付款周期月数")
-
-    class Meta:
-        ordering = ["sort_order", "code"]
-        unique_together = [("type", "code")]

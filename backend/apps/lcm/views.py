@@ -1,8 +1,11 @@
 import logging
 from datetime import date, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
+from urllib.parse import quote
 
 from django.db import IntegrityError, transaction
+from django.http import HttpResponse
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework.response import Response
@@ -16,14 +19,16 @@ from domain import reminder_engine as rem
 from domain import settlement_engine as se
 from domain import state_machine as sm
 from domain.money import D, q2
-from domain.plan_engine import generate_plan, plan_total
+from domain.plan_engine import (daily_rates, generate_plan, parse_pay_terms, periods_with_zero_free,
+                                 plan_total, spread_free_concession)
 from domain.rent_engine import Concession, calc_quote
 
 from . import changes as chg
-from .models import (AgencyFeeRule, Agent, Building, Change, Commission, Contract, ContractUnit, Document, Exit, PayTermsDict, Receipt,
-                     Receivable, Reminder, ReminderRule, Tenant, TenantContact, Unit)
-from .services import (contract_detail, contract_item, d, get_contract, idempotent, n, next_no, paginate,
-                       receivable_item)
+from .billing import create_tax_bill, rent_bill_no
+from .models import (Agent, BankAccount, Building, Change, Commission, Contract, ContractUnit, Document, Entity, Exit,
+                     PayTermsDict, Receipt, Receivable, Reminder, ReminderRule, TaxRate, Tenant, TenantContact, Unit)
+from .services import (contract_detail, contract_item, d, get_contract, idempotent, mask_account, n, next_no,
+                       paginate, receivable_item)
 
 log = logging.getLogger(__name__)
 
@@ -87,8 +92,11 @@ class ContractsView(APIView):
             raise Invalid("rent_start / end_date / sign_date 必填")
         free_end = _date(b.get("free_end"), "free_end")
         free_start = _date(b.get("free_start"), "free_start")
-        # 日期链校验：签约≤生效≤交付；起租日=免租结束次日；到期日>起租日
         eff, deliv = _date(b.get("effective_date"), "effective_date"), _date(b.get("delivery_date"), "delivery_date")
+        # 物业期间：起算日缺省 = 租期生效日（生效日为空则留空）；到期日缺省 = 租期到期日
+        prop_start = _date(b.get("prop_start_date"), "prop_start_date") or eff
+        prop_end = _date(b.get("prop_end_date"), "prop_end_date") or end
+        # 日期链校验：签约≤生效≤交付；起租日=免租结束次日；到期日>起租日
         if not is_draft:
             errs = []
             if eff and sign > eff:
@@ -99,6 +107,8 @@ class ContractsView(APIView):
                 errs.append({"field": "rent_start", "reason": "起租日须 = 免租结束次日"})
             if end <= rent_start:
                 errs.append({"field": "end_date", "reason": "到期日须晚于起租日"})
+            if prop_start and prop_end and prop_start > prop_end:
+                errs.append({"field": "prop_start_date", "reason": "物业起算日须不晚于物业到期日"})
             if errs:
                 raise Invalid("日期链校验未通过", errs)
         # 房号：无在租冲突
@@ -112,25 +122,77 @@ class ContractsView(APIView):
             a = D(str(u["rent_area"]))
             area += a
             unit_rows.append((unit, a))
-        agent = Agent.objects.filter(agent_id=b["agent_id"]).first() if b.get("agent_id") else None
+        agent = None
+        if b.get("agent_id"):
+            agent = Agent.objects.filter(agent_id=b["agent_id"], is_deleted=False).first()
+            if not agent:
+                raise Invalid("中介不存在或已删除")
+            if not agent.is_active:
+                raise Invalid("中介已停用合作，不可用于新合同")
+        # 新建合同第 1 步：合作主体 / 收款账号 / 适用税率 / 是否开票
+        entity = account = tax_rate = None
+        if b.get("entity_id") not in (None, ""):
+            entity = Entity.objects.filter(pk=b["entity_id"], is_valid=True).first()
+            if not entity:
+                raise Invalid("合作主体不存在或已停用")
+        if b.get("account_id") not in (None, ""):
+            account = BankAccount.objects.select_related("entity").filter(pk=b["account_id"], is_valid=True).first()
+            if not account:
+                raise Invalid("收款账号不存在或已停用")
+            if not account.entity.is_valid:
+                raise Invalid("收款账号所属合作主体已停用")
+            if entity and account.entity_id != entity.id:
+                raise Invalid("收款账号不属于当前合作主体")
+            entity = entity or account.entity
+        if entity and not account:
+            account = BankAccount.objects.filter(entity=entity, is_valid=True, is_default=True).first()
+        need_invoice = bool(b.get("need_invoice", True))  # 默认开票
+        if not need_invoice:
+            # 不开票：适用税率固定 0%，忽略所选税率字典，不生成税金账单
+            tax_rate = None
+            tax_point = D(0)
+        elif b.get("tax_rate_id") not in (None, ""):
+            tax_rate = TaxRate.objects.filter(pk=b["tax_rate_id"], is_valid=True).first()
+            if not tax_rate:
+                raise Invalid("适用税率不存在或已停用")
+            tax_point = tax_rate.rate
+        else:
+            tax_rate = None
+            tax_point = D(str(entity.tax_point or 0)) if entity else D(0)
         price = D(str(b.get("price_day") or 0))
         if not price and b.get("monthly_rent"):
             price = D(str(b["monthly_rent"])) * 12 / 365 / area
         esc = D(str(b.get("escalation_rate") or 0))
+        escalation_base = str(b.get("escalation_base") or "上一年度租金")
         concessions = b.get("rent_concessions") or []
+        # 物业计价：物业单价（元/㎡/月）× 计算面积（㎡），计算面积缺省取计租面积
+        prop_unit = b.get("prop_unit_price")
+        prop_area_in = b.get("prop_area")
+        if prop_area_in in (None, "") and prop_unit not in (None, ""):
+            prop_area_in = area
+        prop_unit_d = D(str(prop_unit)) if prop_unit not in (None, "") else None
+        prop_area_d = D(str(prop_area_in)) if prop_area_in not in (None, "") else None
+        prop_month = q2(prop_unit_d * prop_area_d) if prop_unit_d is not None and prop_area_d is not None else None
+        free_prop = any(isinstance(x, dict) and x.get("kind") == "物业减免" for x in concessions)
         if is_draft:
-            quote = {"monthly_rent": D(str(b.get("monthly_rent", 0))), "ner": D(0), "concession_rate": D(0), "warn": None, "yearly": []}
+            quote = SimpleNamespace(monthly_rent=D(str(b.get("monthly_rent", 0))), ner=D(0),
+                                    concession_rate=D(0), warn=None, yearly=[])
         else:
-            quote = calc_quote(area, price, rent_start, end, esc, concessions=_concessions(concessions))
-        # 付款方式以字典为准：押金月数取字典值，允许前端覆盖，范围 0–6
+            quote = calc_quote(
+                area, price, rent_start, end, esc, escalation_base=escalation_base,
+                concessions=_concessions(concessions), prop_unit_price=prop_unit_d, prop_area=prop_area_d,
+                prop_start=prop_start, prop_end=prop_end,
+                free_start=free_start, free_end=free_end, free_prop=free_prop,
+            )
+        # 付款方式来自【基础数据】：押金月数以后端配置为唯一依据，前端仅展示计算结果
         pay_terms = str(b.get("pay_terms") or "押三付三")
         pt = PayTermsDict.objects.filter(code=pay_terms, is_active=True).first()
         if pt:
             pay_terms = pt.code
         elif PayTermsDict.objects.exists() and not is_draft:
-            # 字典已配置但查无此项：视为非法付款方式（字典为空时放行，兼容未初始化环境）
+            # 已配置但查无此项 / 已停用：视为非法付款方式（字典为空时放行，兼容未初始化环境）
             raise Invalid("付款方式不存在或已失效")
-        deposit_months = D(str(b.get("deposit_months", pt.deposit_months if pt else 3)))
+        deposit_months = D(str(pt.deposit_months if pt else b.get("deposit_months", 3)))
         if not 0 <= deposit_months <= 6:
             raise Invalid("deposit_months 范围 0–6")
         c = Contract.objects.create(
@@ -138,12 +200,18 @@ class ContractsView(APIView):
             sign_date=sign, effective_date=eff, delivery_date=deliv, free_start=free_start, free_end=free_end,
             fit_out_from=_date(b.get("fit_out_from"), "fit_out_from"), fit_out_to=_date(b.get("fit_out_to"), "fit_out_to"),
             acceptance_date=_date(b.get("acceptance_date"), "acceptance_date"),
+            prop_start_date=prop_start, prop_end_date=prop_end,
             rent_start=rent_start, end_date=end, price_day=price, monthly_rent=quote.monthly_rent,
-            escalation_rate=esc, deposit_months=deposit_months, deposit_amount=q2(quote.monthly_rent * deposit_months),
+            quarterly_rent=D(str(b["quarterly_rent"])) if b.get("quarterly_rent") not in (None, "") else None,
+            escalation_rate=esc, escalation_base=escalation_base,
+            prop_unit_price=prop_unit_d, prop_area=prop_area_d, prop_price_month=prop_month,
+            deposit_months=deposit_months, deposit_amount=q2(quote.monthly_rent * deposit_months),
             pay_terms=pay_terms, rent_concessions=concessions, ner=quote.ner,
             concession_rate=quote.concession_rate, created_by=request.user.name, lc="draft",
             rent_free_mode=b.get("rent_free_mode", ""), rent_free_clawback=b.get("rent_free_clawback", ""),
-            account_tail=b.get("account_tail", ""))
+            entity=entity, entity_name=entity.legal_entity if entity else "",
+            tax_rate=tax_rate, tax_point=tax_point, need_invoice=need_invoice,
+            account=account, account_tail=account.bank_account[-4:] if account else str(b.get("account_tail", ""))[:4])
         for unit, a in unit_rows:
             ContractUnit.objects.create(contract=c, unit=unit, rent_area=a, is_primary=not c.units.exists(),
                                         start_date=rent_start)
@@ -166,8 +234,9 @@ class ContractDetailView(APIView):
             raise Conflict("仅草稿 / 待签约状态可直接编辑；其余须走变更单")
         before = {}
         allowed = {"remark", "pay_terms", "tenant_id", "area", "rent_start", "end_date",
+                   "prop_start_date", "prop_end_date", "prop_unit_price", "prop_area", "quarterly_rent",
                    "monthly_rent", "price_day", "escalation_rate", "escalation_base", "deposit_months",
-                   "agent_id", "tax_included", "tax_point", "account_tail", "sign_mode",
+                   "agent_id", "tax_point", "need_invoice", "account_tail", "sign_mode",
                    "notice_address", "renew_notice_days", "risk_level"}
         for f in allowed:
             if f not in request.data:
@@ -188,6 +257,9 @@ class ContractDetailView(APIView):
             elif f == "end_date":
                 before[f] = [str(c.end_date), v]
                 c.end_date = v
+            elif f in ("prop_start_date", "prop_end_date"):
+                before[f] = [str(getattr(c, f)) if getattr(c, f) else None, v]
+                setattr(c, f, _date(v, f))
             elif f == "monthly_rent":
                 before[f] = [float(c.monthly_rent), float(v)]
                 c.monthly_rent = v
@@ -197,16 +269,20 @@ class ContractDetailView(APIView):
             elif f == "escalation_rate":
                 before[f] = [float(c.escalation_rate), float(v)]
                 c.escalation_rate = v
+            elif f in ("prop_unit_price", "prop_area", "quarterly_rent"):
+                before[f] = [float(getattr(c, f)) if getattr(c, f) is not None else None,
+                             float(v) if v not in (None, "") else None]
+                setattr(c, f, D(str(v)) if v not in (None, "") else None)
             elif f == "agent_id":
                 a = Agent.objects.filter(agent_id=v).first() if v else None
                 before[f] = [c.agent_id, a.agent_id if a else None]
                 c.agent = a
-            elif f == "tax_included":
-                before[f] = [c.tax_included, bool(v)]
-                c.tax_included = bool(v)
             elif f == "tax_point":
                 before[f] = [float(c.tax_point), float(v) / 100 if v is not None else None]
                 c.tax_point = D(str(v)) / 100 if v is not None else None
+            elif f == "need_invoice":
+                before[f] = [c.need_invoice, bool(v)]
+                c.need_invoice = bool(v)
             elif f == "account_tail":
                 before[f] = [c.account_tail, str(v)[:4]]
                 c.account_tail = str(v)[:4]
@@ -225,6 +301,18 @@ class ContractDetailView(APIView):
             else:
                 before[f] = [str(getattr(c, f, "")), str(v)]
                 setattr(c, f, v)
+        # 不开票：适用税率固定 0%（在字段循环之后统一处理，避免顺序影响）
+        if not c.need_invoice and c.tax_point:
+            before["tax_point"] = [float(c.tax_point), 0.0]
+            c.tax_point = D(0)
+            c.tax_rate = None
+        if any(f in request.data for f in ("prop_unit_price", "prop_area", "area")):
+            pp, pa = c.prop_unit_price or D(0), (c.prop_area if c.prop_area is not None else c.area)
+            new_month = q2(pp * pa) if pp > 0 and pa else None
+            if new_month != c.prop_price_month:
+                before["prop_price_month"] = [float(c.prop_price_month) if c.prop_price_month is not None else None,
+                                              float(new_month) if new_month is not None else None]
+                c.prop_price_month = new_month
         c.save()
         audit(request, "修改", "contract", c.contract_no, before_after=before)
         return Response(contract_detail(c))
@@ -284,28 +372,68 @@ class PaymentPlanView(APIView):
         if c.receivables.filter(received__gt=0, void=False).exists():
             raise Conflict("已有核销记录，不可整体重新生成；请逐期编辑未核销期次")
         c.receivables.filter(void=False).update(void=True)  # 旧计划作废不删
-        # 支持自定义起付日期与付款周期（月/季/年）；缺省沿用合同 pay_terms
-        start_date = _date(request.data.get("start_date"), "start_date") or c.rent_start
+        # 免租期处理：zero=免租期单独成期且金额为 0；spread=折后净额摊到各期（默认 zero）
+        free_mode = str(request.data.get("free_mode") or "zero")
+        if free_mode not in ("zero", "spread"):
+            raise Invalid("free_mode 仅支持 zero / spread")
+        start_date = _date(request.data.get("start_date"), "start_date") or c.effective_date or c.rent_start
         cycle_months = request.data.get("cycle_months")
         try:
             cycle_months = int(cycle_months) if cycle_months is not None else None
         except (TypeError, ValueError):
             cycle_months = None
-        periods = generate_plan(c.area, c.price_day, c.rent_start, c.end_date, c.pay_terms,
-                                c.escalation_rate, c.escalation_cap, c.escalation_base,
-                                start_date=start_date, cycle_months=cycle_months)
-        total = plan_total(periods)
+        _, cycle_default = parse_pay_terms(c.pay_terms)
+        cycle = cycle_months or cycle_default
+        rates = daily_rates(c.price_day, start_date, c.end_date, c.escalation_rate,
+                            c.escalation_cap, c.escalation_base)
+        if free_mode == "zero":
+            periods = periods_with_zero_free(c.area, rates, start_date, c.end_date, cycle, c.free_start, c.free_end)
+        else:
+            periods = generate_plan(c.area, c.price_day, c.rent_start, c.end_date, c.pay_terms,
+                                    c.escalation_rate, c.escalation_cap, c.escalation_base,
+                                    start_date=start_date, cycle_months=cycle, clamp_start=False)
+            quote = calc_quote(c.area, c.price_day, c.effective_date or c.rent_start, c.end_date,
+                               c.escalation_rate, c.escalation_cap, c.escalation_base,
+                               concessions=_concessions(c.rent_concessions),
+                               free_start=c.free_start, free_end=c.free_end)
+            free_amount = quote.free_rent_amount
+            if not (c.free_start and c.free_end):
+                free_amount = sum((D(str(i.get("amount", 0))) for i in quote.concession_items
+                                   if i.get("kind") == "免租"), D(0))
+            periods = spread_free_concession(periods, free_amount)
+        rent_total = plan_total(periods)
+        # 每条房租按合同税率快照生成一条「税金」应收；主体金额仍为不含税价
+        tax_total = D(0)
+        # 押金按【基础数据 · 付款方式】计算的合同金额生成应收，进入应收台账；退租结算仍以账单为准
+        deposit_amount = q2(D(str(c.deposit_amount or 0)))
+        total = rent_total + tax_total + (deposit_amount if deposit_amount > 0 else 0)
         if total <= 0:
             raise Invalid("收款计划合计须 > 0")
-        # 押金不单独生成期次：押金金额记在合同 deposit_amount，退租时结算
         for p in periods:
-            Receivable.objects.create(
-                bill_no=f"BL-{p['period_from']:%Y%m}-{c.id:04d}{p['seq']:02d}", contract=c, seq=p["seq"],
+            rent = Receivable.objects.create(
+                bill_no=rent_bill_no(c.id, p["period_from"], p["seq"]), contract=c, seq=p["seq"],
                 period_from=p["period_from"], period_to=p["period_to"], due_date=p["due_date"],
-                amount=p["amount"], tax_point=c.tax_point, account_tail=c.account_tail)
+                amount=p["amount"], tax_point=c.tax_point, account_tail=c.account_tail,
+                entity_name=c.entity_name, entity_credit_code=c.entity.credit_code if c.entity_id else "")
+            tax = create_tax_bill(rent)
+            if tax:
+                tax_total += tax.amount
+        total = rent_total + tax_total + (deposit_amount if deposit_amount > 0 else 0)
+        if deposit_amount > 0:
+            due = c.rent_start or c.sign_date
+            ym = due.strftime("%Y%m")
+            n_no = 1
+            while Receivable.objects.filter(bill_no=f"BL-{ym}-D{c.id:03d}{n_no:02d}").exists():
+                n_no += 1
+            Receivable.objects.create(
+                bill_no=f"BL-{ym}-D{c.id:03d}{n_no:02d}", contract=c, seq=len(periods) + 1,
+                period_from=due, period_to=due, due_date=due, cat="押金", amount=deposit_amount,
+                tax_point=c.tax_point, account_tail=c.account_tail,
+                entity_name=c.entity_name, entity_credit_code=c.entity.credit_code if c.entity_id else "")
         c.plan_total = total
         c.save(update_fields=["plan_total"])
-        audit(request, "新建", "contract", c.contract_no, note=f"生成收款计划 {len(periods)} 期，合计 {total}")
+        audit(request, "新建", "contract", c.contract_no,
+              note=f"生成收款计划 {len(periods)} 期，合计 {total}（房租 {rent_total} · 税金 {tax_total} · 押金 {deposit_amount}）")
         return Response({"items": [receivable_item(r) for r in c.receivables.filter(void=False).order_by("seq")],
                          "total": n(total)}, status=201)
 
@@ -345,12 +473,33 @@ class QuoteCalcView(APIView):
         for f in ("area", "list_price", "rent_start", "end_date"):
             if b.get(f) in (None, ""):
                 raise Invalid(f"缺少必填字段 {f}")
-        r = calc_quote(b["area"], b["list_price"], _date(b["rent_start"], "rent_start"), _date(b["end_date"], "end_date"),
-                       D(str(b.get("escalation") or 0)), concessions=_concessions(b.get("concessions")))
-        return Response({"list_price": n(r.list_price), "monthly_rent": n(r.monthly_rent),
-                         "total_receivable": n(r.total_receivable), "total_concession": n(r.total_concession),
-                         "ner": n(r.ner), "concession_rate": n(r.concession_rate), "warn": r.warn,
-                         "yearly": [{**y, "daily": n(y["daily"]), "gross": n(y["gross"])} for y in r.yearly]})
+        concessions = b.get("concessions") or []
+        # 测算口径：租金应收从「生效日」起（缺省兼容旧调用取起租日），免租期在期内作为折让抵扣
+        start = _date(b["effective_date"], "effective_date") if b.get("effective_date") else _date(b["rent_start"], "rent_start")
+        r = calc_quote(
+            b["area"], b["list_price"], start, _date(b["end_date"], "end_date"),
+            D(str(b.get("escalation") or 0)), escalation_base=str(b.get("escalation_base") or "上一年度租金"),
+            concessions=_concessions(concessions), prop_unit_price=b.get("prop_unit_price"),
+            prop_area=b.get("prop_area"),
+            prop_start=(_date(b["prop_start_date"], "prop_start_date") if b.get("prop_start_date")
+                        else (_date(b["effective_date"], "effective_date") if b.get("effective_date") else None)),
+            prop_end=_date(b["prop_end_date"], "prop_end_date") if b.get("prop_end_date") else None,
+            free_start=_date(b["free_start"], "free_start") if b.get("free_start") else None,
+            free_end=_date(b["free_end"], "free_end") if b.get("free_end") else None,
+            free_prop=any(isinstance(x, dict) and x.get("kind") == "物业减免" for x in concessions),
+        )
+        return Response({
+            "list_price": n(r.list_price), "monthly_rent": n(r.monthly_rent),
+            "total_receivable": n(r.total_receivable), "total_concession": n(r.total_concession),
+            "ner": n(r.ner), "concession_rate": n(r.concession_rate), "warn": r.warn,
+            "rent_receivable": n(r.rent_receivable), "rent_concession": n(r.rent_concession),
+            "free_rent_amount": n(r.free_rent_amount), "free_rent_days": r.free_rent_days,
+            "prop_monthly": n(r.prop_monthly), "prop_receivable": n(r.prop_receivable),
+            "prop_concession": n(r.prop_concession), "prop_days": r.prop_days,
+            "net_total": n(r.net_total),
+            "concession_items": r.concession_items,
+            "yearly": [{**y, "daily": n(y["daily"]), "gross": n(y["gross"])} for y in r.yearly],
+        })
 
 
 # ───────────────────────── 收款 ─────────────────────────
@@ -774,7 +923,25 @@ class UnitMergeView(APIView):
 def _agent_item(a):
     return {"agent_id": a.agent_id, "agent": a.agent, "agent_type": a.agent_type,
             "agent_svc_days": {"first": a.svc_first, "renew": a.svc_renew}, "settle_cycle": a.settle_cycle,
-            "is_exclusive": a.is_exclusive, "protection_days": a.protection_days}
+            "is_exclusive": a.is_exclusive, "protection_days": a.protection_days,
+            "is_active": a.is_active,
+            "fee_rule": {"months": n(a.fee_months), "renew_pct": n(a.fee_renew_pct), "gap_days": a.fee_gap_days}}
+
+
+def _fee_rule_values(body, agent=None):
+    fr = body.get("fee_rule") or {}
+    defaults = {"months": agent.fee_months if agent else D("1.5"),
+                "renew_pct": agent.fee_renew_pct if agent else D("50"),
+                "gap_days": agent.fee_gap_days if agent else 90}
+    try:
+        months = D(str(fr.get("months", defaults["months"])))
+        renew_pct = D(str(fr.get("renew_pct", defaults["renew_pct"])))
+        gap_days = int(fr.get("gap_days", defaults["gap_days"]))
+    except (TypeError, ValueError):
+        raise Invalid("中介费规则格式不正确")
+    if months < 0 or renew_pct < 0 or gap_days < 0:
+        raise Invalid("中介费规则不得为负数")
+    return months, renew_pct, gap_days
 
 
 def _comm_item(c):
@@ -784,51 +951,121 @@ def _comm_item(c):
             "status": c.status, "first_sign": c.first_sign, "reverse_ref": c.reverse_ref or None}
 
 
+def _get_agent(agent_id):
+    a = Agent.objects.filter(agent_id=agent_id, is_deleted=False).first()
+    if not a:
+        raise ApiError("NOT_FOUND", "中介不存在或已删除", 404)
+    return a
+
+
 class AgentsView(APIView):
-    perm_map = {"GET": "receivable.manage", "POST": "receivable.manage"}
+    perm_map = {"GET": "receivable.manage", "POST": "agent.add"}
 
     def get(self, request):
-        return Response([_agent_item(a) for a in Agent.objects.all()])
+        return Response([_agent_item(a) for a in Agent.objects.filter(is_deleted=False)])
 
     @transaction.atomic
     def post(self, request):
         b = request.data
         if not b.get("agent") or not b.get("agent_type"):
             raise Invalid("agent 与 agent_type 必填")
+        if Agent.objects.filter(agent=b["agent"], is_deleted=False).exists():
+            raise Invalid("该中介名称已存在")
         svc = b.get("agent_svc_days", {})
+        months, renew_pct, gap_days = _fee_rule_values(b)
         a = Agent.objects.create(agent_id=next_no(Agent, "agent_id", "A-"), agent=b["agent"], agent_type=b["agent_type"],
                                  svc_first=svc.get("first", 45), svc_renew=svc.get("renew", 20),
                                  settle_cycle=b.get("settle_cycle", "季结"), is_exclusive=b.get("is_exclusive", False),
-                                 protection_days=b.get("protection_days", 180))
-        audit(request, "新建", "agent", a.agent_id)
+                                 protection_days=b.get("protection_days", 180),
+                                 fee_months=months, fee_renew_pct=renew_pct, fee_gap_days=gap_days)
+        audit(request, "新建", "agent", a.agent_id, before_after={"after": _agent_item(a)})
         return Response(_agent_item(a), status=201)
 
 
-class AgencyFeeRulesView(APIView):
-    perm_map = {"GET": "receivable.manage", "POST": "admin.manage"}
-
-    def get(self, request):
-        return Response([{"version_no": r.version_no, "months": n(r.months), "renew_pct": n(r.renew_pct),
-                          "gap_days": r.gap_days, "effective_from": d(r.effective_from), "effective_to": d(r.effective_to)}
-                         for r in AgencyFeeRule.objects.order_by("version_no")])
+class AgentDetailView(APIView):
+    """中介基础信息编辑与软删除；有合同或计提单的中介只能停用不能删除。"""
+    perm_map = {"PUT": "agent.edit", "DELETE": "agent.delete"}
 
     @transaction.atomic
-    def post(self, request):
+    def put(self, request, agent_id):
+        a = _get_agent(agent_id)
         b = request.data
-        ef = _date(b.get("effective_from"), "effective_from")
-        if not ef or b.get("months") is None:
-            raise Invalid("effective_from 与 months 必填")
-        cur = AgencyFeeRule.objects.filter(effective_to__isnull=True).first()
-        if cur and ef <= cur.effective_from:
-            raise Conflict("新版本生效日须晚于当前生效版本（区间重叠）")
-        if cur:  # 回填旧版失效日；历史单不追溯
-            cur.effective_to = ef - timedelta(days=1)
-            cur.save(update_fields=["effective_to"])
-        v = AgencyFeeRule.objects.create(version_no=(cur.version_no + 1 if cur else 1), months=D(str(b["months"])),
-                                         renew_pct=D(str(b.get("renew_pct", 50))), gap_days=b.get("gap_days", 90),
-                                         effective_from=ef, created_by=request.user.name)
-        audit(request, "新建", "agency_fee_rule", v.version_no, before_after={"months": float(v.months)})
-        return Response({"version_no": v.version_no}, status=201)
+        if not b.get("agent") or not b.get("agent_type"):
+            raise Invalid("agent 与 agent_type 必填")
+        if Agent.objects.filter(agent=b["agent"], is_deleted=False).exclude(pk=a.pk).exists():
+            raise Invalid("该中介名称已存在")
+        before = _agent_item(a)
+        svc = b.get("agent_svc_days", {})
+        try:
+            a.agent, a.agent_type = b["agent"], b["agent_type"]
+            a.settle_cycle = b.get("settle_cycle", a.settle_cycle)
+            a.protection_days = int(b.get("protection_days", a.protection_days))
+            a.svc_first = int(svc.get("first", a.svc_first))
+            a.svc_renew = int(svc.get("renew", a.svc_renew))
+        except (TypeError, ValueError):
+            raise Invalid("中介资料格式不正确")
+        a.is_exclusive = bool(b.get("is_exclusive", a.is_exclusive))
+        a.save()
+        audit(request, "编辑", "agent", a.agent_id, before_after={"before": before, "after": _agent_item(a)})
+        return Response(_agent_item(a))
+
+    @transaction.atomic
+    def delete(self, request, agent_id):
+        a = _get_agent(agent_id)
+        if Contract.objects.filter(agent=a, is_deleted=False).exists() or Commission.objects.filter(agent=a).exists():
+            raise Conflict("该中介已有合同或计提单，不可删除；请改用「停用合作」")
+        before = _agent_item(a)
+        a.is_deleted = True
+        a.save(update_fields=["is_deleted"])
+        audit(request, "删除", "agent", a.agent_id, before_after={"before": before}, note="软删除，业务记录不追溯")
+        return Response(status=204)
+
+
+class AgentStatusView(APIView):
+    """中介合作状态变更：停用后不可被新合同选择，历史合同与计提单不追溯。"""
+    perm_map = {"PUT": "agent.status"}
+
+    @transaction.atomic
+    def put(self, request, agent_id):
+        a = _get_agent(agent_id)
+        active = request.data.get("is_active")
+        if not isinstance(active, bool):
+            raise Invalid("is_active 须为布尔值")
+        before = _agent_item(a)
+        a.is_active = active
+        a.save(update_fields=["is_active"])
+        audit(request, "变更", "agent", a.agent_id,
+              before_after={"before": {"is_active": before["is_active"]}, "after": {"is_active": active}},
+              note="启用合作" if active else "停用合作")
+        return Response(_agent_item(a))
+
+
+class AgentFeeRuleView(APIView):
+    """单个中介的规则：中介费 + 招商服务费首签 / 续签天数，历史计提单不追溯。"""
+    perm_map = {"PUT": "agent.edit"}
+
+    @transaction.atomic
+    def put(self, request, agent_id):
+        a = _get_agent(agent_id)
+        b = request.data
+        old = _agent_item(a)
+        before = {"fee_rule": old["fee_rule"], "agent_svc_days": old["agent_svc_days"]}
+        months, renew_pct, gap_days = _fee_rule_values(b, a)
+        svc = b.get("agent_svc_days", {})
+        try:
+            svc_first, svc_renew = int(svc.get("first", a.svc_first)), int(svc.get("renew", a.svc_renew))
+        except (TypeError, ValueError):
+            raise Invalid("招商服务费天数格式不正确")
+        if svc_first < 0 or svc_renew < 0:
+            raise Invalid("招商服务费天数不得为负数")
+        a.fee_months, a.fee_renew_pct, a.fee_gap_days = months, renew_pct, gap_days
+        a.svc_first, a.svc_renew = svc_first, svc_renew
+        a.save(update_fields=["fee_months", "fee_renew_pct", "fee_gap_days", "svc_first", "svc_renew"])
+        after = _agent_item(a)
+        audit(request, "编辑", "agent_fee_rule", a.agent_id,
+              before_after={"before": before,
+                            "after": {"fee_rule": after["fee_rule"], "agent_svc_days": after["agent_svc_days"]}})
+        return Response({**after["fee_rule"], "agent_svc_days": after["agent_svc_days"]})
 
 
 class CommissionsView(APIView):
@@ -852,13 +1089,14 @@ class CommissionsView(APIView):
             raise Invalid("直客不计佣")
         if Commission.objects.filter(contract=c, fee_type=fee, reverse_ref="").exists():
             raise Conflict("该合同该费用已计提（一单一费）")
+        # 规则取合同所属中介的独立配置；历史计提单金额不随规则变更追溯
+        r = ce.AgencyRule(c.agent.fee_months, c.agent.fee_renew_pct / 100, c.agent.fee_gap_days)
         prev = Contract.objects.filter(tenant=c.tenant, end_date__lt=c.rent_start).exclude(pk=c.pk).order_by("-end_date").first()
         try:
-            first = ce.is_first_sign(prev.end_date if prev else None, c.rent_start, confirm=b.get("first_sign_confirm"))
+            first = ce.is_first_sign(prev.end_date if prev else None, c.rent_start,
+                                     gap_days=r.gap_days, confirm=b.get("first_sign_confirm"))
         except ce.NeedManualConfirm as e:
             raise Conflict(str(e), "NEED_MANUAL_CONFIRM")
-        rule = AgencyFeeRule.objects.filter(effective_to__isnull=True).first()
-        r = ce.AgencyRule(rule.months, rule.renew_pct / 100, rule.gap_days) if rule else ce.AgencyRule()
         if fee == "中介费":
             x = ce.agency_fee(c.monthly_rent, r, first, b.get("months"))
         else:
@@ -1226,41 +1464,11 @@ class DocumentsView(APIView):
 
     @transaction.atomic
     def post(self, request, cid):
-        """两种模式：
-        1) 云端：前端先上传到 WorkBuddy Storage，再以 JSON 登记元数据（cloud_path 必填）。
-           文件本体在云端，Django 只存元数据，复用现有 RBAC / 审计 / 签署版唯一约束。
-        2) 本地兼容：multipart file 上传，仍走 mongomock（未接云服务的部署）。
-        """
+        """本地文档库上传：multipart file 写入 MongoDB，MySQL 只存元数据与 SHA-256。"""
         c = get_contract(cid)
         signed = str(request.data.get("signed_flag", "")).lower() == "true"
         if signed and c.documents.filter(signed_flag=True).exists():
             raise Conflict("签署版唯一，不可覆盖")
-
-        cloud_path = str(request.data.get("cloud_path") or "").strip()
-        if cloud_path:
-            # 只接受云端 SDK 生成的 users/ 或 shared/ 路径，拒绝任意字符串
-            if not (cloud_path.startswith("users/") or cloud_path.startswith("shared/")):
-                raise Invalid("云端路径格式非法")
-            name = str(request.data.get("name") or "").strip()[:200]
-            mime = str(request.data.get("mime") or "")
-            try:
-                size = int(request.data.get("size") or 0)
-            except (TypeError, ValueError):
-                raise Invalid("文件大小非法")
-            sha = str(request.data.get("sha256") or "").strip()[:64]
-            if not name or not sha or size <= 0:
-                raise Invalid("缺少文件元数据")
-            if size > self.MAX:
-                raise Invalid("文件超过 15MB 上限")
-            if mime not in self.ALLOWED_MIME:
-                raise Invalid("仅支持 PDF / PNG / JPG")
-            doc = Document.objects.create(
-                doc_id=f"D-{c.contract_no}-{c.documents.count() + 1:02d}", contract=c, name=name,
-                doc_type=request.data.get("doc_type", "主合同"), mime=mime, size=size,
-                signed_flag=signed, file_hash=sha, mongo_ref="cloud", cloud_path=cloud_path,
-                upload_by=request.user.name)
-            audit(request, "新建", "document", doc.doc_id, before_after={"sha256": sha, "storage": "cloud"})
-            return Response({"doc_id": doc.doc_id, "sha256": sha, "storage": "cloud"}, status=201)
 
         f = request.FILES.get("file")
         if not f:
@@ -1278,6 +1486,25 @@ class DocumentsView(APIView):
         return Response({"doc_id": doc.doc_id, "sha256": doc.file_hash}, status=201)
 
 
+class DocumentFileView(APIView):
+    """下载本地文档库中的合同附件；历史云端文件不提供下载。"""
+    perm_map = {"GET": "contract.view"}
+
+    def get(self, request, cid, doc_id):
+        c = get_contract(cid)
+        doc = c.documents.filter(doc_id=doc_id).first()
+        if not doc:
+            raise Invalid("附件不存在")
+        if doc.cloud_path or doc.mongo_ref == "cloud":
+            raise Invalid("该附件为历史云端文件，本地不可下载")
+        stored = docstore.get(doc.mongo_ref)
+        if not stored:
+            raise Invalid("附件内容丢失")
+        res = HttpResponse(stored["data"], content_type=doc.mime or stored.get("mime") or "application/octet-stream")
+        res["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(doc.name, safe='')}"
+        return res
+
+
 # ───────────────────────── 导出 / 小程序 ─────────────────────────
 class LedgerExportView(APIView):
     perm_map = {"GET": "receivable.manage"}
@@ -1291,12 +1518,23 @@ class LedgerExportView(APIView):
 
         wb = openpyxl.Workbook()
         ws = wb.active
-        ws.append(["账单号", "合同号", "承租人", "起", "止", "应付日", "应收", "已收", "未收"])
+        ws.append(["账单号", "合同号", "承租人", "合作主体", "统一社会信用代码", "收款账号", "税率（开票信息）",
+                   "起", "止", "应付日", "应收（不含税）", "已收（不含税）", "未收（不含税）"])
         qs = Receivable.objects.filter(void=False).select_related("contract__tenant")
         if request.query_params.get("year"):
             qs = qs.filter(due_date__year=int(request.query_params["year"]))
-        for r in qs:
-            ws.append([r.bill_no, r.contract.contract_no, r.contract.tenant.name, str(r.period_from), str(r.period_to),
+        if request.query_params.get("entity_name"):
+            qs = qs.filter(entity_name=request.query_params["entity_name"])
+        if request.query_params.get("account_tail"):
+            qs = qs.filter(account_tail=request.query_params["account_tail"])
+        if request.query_params.get("cat"):
+            qs = qs.filter(cat=request.query_params["cat"])
+        for r in qs.order_by("due_date", "bill_no"):
+            ws.append([r.bill_no, r.contract.contract_no, r.contract.tenant.name,
+                       r.entity_name, r.entity_credit_code,
+                       mask_account(r.account_tail),
+                       f"{float(r.tax_point * 100):.2f}%",
+                       str(r.period_from), str(r.period_to),
                        str(r.due_date), float(r.amount), float(r.received), float(r.amount - r.received)])
         audit(request, "导出", "ledger", request.query_params.get("year", "all"), note=f"导出 {qs.count()} 行")
         buf = io.BytesIO()
@@ -1397,10 +1635,32 @@ class ApprovalsView(APIView):
         return Response({"no": ch.no, "status": ch.status, "summary": summary})
 
 
-# ───────────────────────── 字典 ─────────────────────────
+# ───────────────────────── 付款方式（基础数据） ─────────────────────────
+def _bound_int(value, field, lo, hi, default):
+    try:
+        n = int(value if value is not None else default)
+    except (TypeError, ValueError):
+        raise Invalid(f"{field} 须为整数") from None
+    if not lo <= n <= hi:
+        raise Invalid(f"{field} 范围 {lo}–{hi}")
+    return n
+
+
+def _pay_terms_code(code, deposit_months, cycle_months):
+    """编码须与押付月数一致，否则收款计划切期与押金计算会错位。"""
+    code = str(code or "").strip()
+    try:
+        parsed = parse_pay_terms(code)
+    except (ValueError, KeyError):
+        raise Invalid("付款方式编码须为「押一付一」格式，如押三付三") from None
+    if parsed != (deposit_months, cycle_months):
+        raise Invalid("编码与押金月数 / 付款周期月数不一致")
+    return code
+
+
 class PayTermsDictView(APIView):
-    """付款方式字典：仅系统管理员可维护。"""
-    perm_map = {"GET": "user.view", "POST": "admin.manage", "PUT": "admin.manage", "DELETE": "admin.manage"}
+    """付款方式：基础数据维护；新增 / 编辑 / 停用，前端不提供删除。"""
+    perm_map = {"GET": "master.manage", "POST": "master.manage", "PUT": "master.manage", "DELETE": "master.manage"}
 
     def get(self, request):
         items = list(PayTermsDict.objects.all().order_by("sort_order", "code").values(
@@ -1411,50 +1671,54 @@ class PayTermsDictView(APIView):
     @transaction.atomic
     def post(self, request):
         b = request.data
-        code = str(b.get("code", "")).strip()
-        if not code:
-            raise Invalid("code 必填")
+        dep = _bound_int(b.get("deposit_months"), "押金月数", 0, 6, 1)
+        cyc = _bound_int(b.get("cycle_months"), "付款周期月数", 1, 12, 1)
+        code = _pay_terms_code(b.get("code"), dep, cyc)
         if PayTermsDict.objects.filter(code=code).exists():
             raise Invalid("该付款方式已存在")
         item = PayTermsDict.objects.create(
-            code=code,
-            deposit_months=int(b.get("deposit_months", 1)),
-            cycle_months=int(b.get("cycle_months", 1)),
+            code=code, deposit_months=dep, cycle_months=cyc,
             description=str(b.get("description", "")).strip()[:100],
             is_active=bool(b.get("is_active", True)),
-            sort_order=int(b.get("sort_order", 0)),
+            sort_order=_bound_int(b.get("sort_order"), "排序", 0, 999, 0),
+            created_by=request.user.name,
         )
+        audit(request, "新建", "pay_terms", code,
+              before_after={"after": {"code": code, "deposit_months": dep, "cycle_months": cyc, "is_active": item.is_active}},
+              note=b.get("reason") or f"付款方式 {code}：押{dep}付{cyc}")
         return Response({"id": item.id, "code": item.code}, status=201)
 
     @transaction.atomic
     def put(self, request):
         b = request.data
-        pk = int(b.get("id"))
-        item = PayTermsDict.objects.filter(pk=pk).first()
+        item = PayTermsDict.objects.filter(pk=int(b.get("id") or 0)).first()
         if not item:
-            raise ApiError("NOT_FOUND", "字典项不存在", 404)
-        if "code" in b and str(b["code"]).strip() != item.code:
-            if PayTermsDict.objects.filter(code=str(b["code"]).strip()).exists():
-                raise Invalid("该付款方式已存在")
-            item.code = str(b["code"]).strip()
-        if "deposit_months" in b:
-            item.deposit_months = int(b["deposit_months"])
-        if "cycle_months" in b:
-            item.cycle_months = int(b["cycle_months"])
+            raise ApiError("NOT_FOUND", "付款方式不存在", 404)
+        before = {"code": item.code, "deposit_months": item.deposit_months, "cycle_months": item.cycle_months, "is_active": item.is_active}
+        dep = _bound_int(b.get("deposit_months", item.deposit_months), "押金月数", 0, 6, item.deposit_months)
+        cyc = _bound_int(b.get("cycle_months", item.cycle_months), "付款周期月数", 1, 12, item.cycle_months)
+        code = _pay_terms_code(b.get("code", item.code), dep, cyc)
+        if code != item.code and PayTermsDict.objects.filter(code=code).exists():
+            raise Invalid("该付款方式已存在")
+        item.code, item.deposit_months, item.cycle_months = code, dep, cyc
         if "description" in b:
             item.description = str(b["description"]).strip()[:100]
         if "is_active" in b:
             item.is_active = bool(b["is_active"])
         if "sort_order" in b:
-            item.sort_order = int(b["sort_order"])
+            item.sort_order = _bound_int(b["sort_order"], "排序", 0, 999, item.sort_order)
         item.save()
+        audit(request, "修改", "pay_terms", code,
+              before_after={"before": before, "after": {"code": code, "deposit_months": dep, "cycle_months": cyc, "is_active": item.is_active}},
+              note=b.get("reason") or f"付款方式 {code} 已更新")
         return Response({"id": item.id, "code": item.code})
 
     @transaction.atomic
     def delete(self, request):
-        pk = int(request.data.get("id", 0))
-        item = PayTermsDict.objects.filter(pk=pk).first()
+        item = PayTermsDict.objects.filter(pk=int(request.data.get("id") or 0)).first()
         if not item:
-            raise ApiError("NOT_FOUND", "字典项不存在", 404)
+            raise ApiError("NOT_FOUND", "付款方式不存在", 404)
+        code = item.code
         item.delete()
+        audit(request, "删除", "pay_terms", code, note=f"付款方式 {code} 已删除")
         return Response(status=204)

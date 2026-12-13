@@ -33,8 +33,8 @@ describe('变更单纯函数', () => {
 })
 
 describe('合同详情 · 变更与计划编辑', () => {
-  const contract = { contract_no: 'C-1', tenant: '甲', tenant_id: 'T-1', unit_summary: '3|A|1203', area: 168, monthly_rent: 12775, rent_start: '2026-05-01', end_date: '2029-04-30', lc: 'leasing', pay_terms: '押三付三' }
-  const bill = (no: string, o: any = {}) => ({ bill_no: no, period_from: '2026-05-01', period_to: '2026-07-31', due_date: '2026-05-05', amount: 100, received: 0, outstanding: 100, bill_status: 'pending', overdue_days: 0, grace_days: 0, tax_point: 0, ...o })
+  const contract = { contract_no: 'C-1', tenant: '甲', tenant_id: 'T-1', agent_id: 'A-2026-01', agent_name: 'XX代理', unit_summary: '3|A|1203', area: 168, monthly_rent: 12775, rent_start: '2026-05-01', end_date: '2029-04-30', lc: 'leasing', pay_terms: '押三付三' }
+  const bill = (no: string, o: any = {}) => ({ bill_no: no, cat: '房租', period_from: '2026-05-01', period_to: '2026-07-31', due_date: '2026-05-05', amount: 100, received: 0, outstanding: 100, bill_status: 'pending', overdue_days: 0, grace_days: 0, tax_point: 0, ...o })
   const change = (o: any = {}) => ({ no: 'CH-1', type: '租金', status: 'draft', before_after: { monthly_rent: { before: 12775, after: 9000 } }, effective_at: '2026-08-01', doc_ref: 'XY-1', note: '调价', created_by: '申请人', approved_by: '', ...o })
   const base = (perms: string[], changes: any[] = [change()]) => ({
     'GET /auth/me': () => ME(perms),
@@ -44,6 +44,28 @@ describe('合同详情 · 变更与计划编辑', () => {
     'GET /contracts/C-1/changes': () => ({ items: changes }),
   })
   const tab = (w: any, name: string) => w.findAll('.tabs .t').find((t: any) => t.text() === name)!.trigger('click')
+
+  it('关联与快照：展示适用税率 / 是否开票，不重复展示税率与账号快照', async () => {
+    mockApi(base(['contract.view:full']))
+    const { w } = await mountApp('/contracts/C-1')
+    const card = w.findAll('.card').find((c: any) => c.text().includes('关联与快照'))!
+    expect(card.text()).toContain('关联与快照')
+    expect(card.text()).toContain('适用税率')
+    expect(card.text()).toContain('收款账号')
+    expect(card.text()).toContain('金额口径')
+    expect(card.text()).toContain('不含税')
+    expect(card.text()).toContain('是否开票')
+    expect(card.text()).not.toContain('含税价')
+    expect(card.text()).not.toContain('税率快照')
+    expect(card.text()).not.toContain('收款账号快照')
+    const agentValue = card.findAll('.dt').find((d: any) => d.text() === '成交渠道')!.element.nextElementSibling as HTMLElement
+    expect(agentValue.textContent).toContain('XX代理')
+    expect(agentValue.textContent).toContain('A-2026-01')
+    const agentNo = agentValue.querySelector('span') as HTMLElement
+    expect(agentNo.className).toContain('mono')
+    expect(agentNo.style.color).not.toBe('')
+    expect(agentNo.style.fontSize).toBe('11px')
+  })
 
   it('审批人：看到前后对照与批准 / 驳回；批准需确认并调用审批接口，生效摘要提示', async () => {
     const calls = mockApi({ ...base(['contract.view:full', 'approval.execute:full']), 'POST /approvals': () => ({ no: 'CH-1', status: 'effective', summary: { repriced: 11, added: 0, voided: 0 } }) })
@@ -111,11 +133,12 @@ describe('合同详情 · 变更与计划编辑', () => {
     const edits = w.findAll('.lnk').filter((l) => l.text() === '编辑')
     expect(edits.length).toBe(1) // 第 2 期已有核销，锁定
     await edits[0].trigger('click'); await settle()
-    expect(dialog.form!.spec.fields.map((f) => f.key)).toEqual(['scope', 'amount', 'due_date', 'grace_days', 'reason'])
-    expect(dialog.form!.spec.fields[4].required).toBe(true)
-    await dialog.form!.spec.onSubmit!({ scope: 'this', amount: '80', due_date: '2026-05-10', grace_days: '2', reason: '协商减免' })
-    expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({ scope: 'this', amount: 80, due_date: '2026-05-10', grace_days: 2, reason: '协商减免' })
-    dialog.form!.resolve({ scope: 'this', amount: '80', due_date: '2026-05-10', grace_days: '2', reason: '协商减免' }); await settle()
+    expect(dialog.form!.spec.fields.map((f) => f.key)).toEqual(['scope', 'amount', 'due_date', 'grace_days', 'cat', 'reason'])
+    expect(dialog.form!.spec.fields[5].required).toBe(true)
+    const v = { scope: 'this', amount: '80', due_date: '2026-05-10', grace_days: '2', cat: '物业费', reason: '协商减免' }
+    await dialog.form!.spec.onSubmit!(v)
+    expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({ scope: 'this', amount: 80, due_date: '2026-05-10', grace_days: 2, cat: '物业费', reason: '协商减免' })
+    dialog.form!.resolve(v); await settle()
     expect(dialog.toast).toBe('已保存；计划合计 ¥200.00 → ¥180.00')
   })
 
@@ -126,9 +149,10 @@ describe('合同详情 · 变更与计划编辑', () => {
     await tab(w, '收款计划'); await settle()
     const edits = w.findAll('.lnk').filter((l) => l.text() === '编辑')
     await edits[0].trigger('click'); await settle()
-    await dialog.form!.spec.onSubmit!({ scope: 'subsequent', amount: '80', due_date: '2026-05-10', grace_days: '2', reason: '统一调价' })
-    expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({ scope: 'subsequent', amount: 80, due_date: '2026-05-10', grace_days: 2, reason: '统一调价' })
-    dialog.form!.resolve({ scope: 'subsequent', amount: '80', due_date: '2026-05-10', grace_days: '2', reason: '统一调价' }); await settle()
+    const v = { scope: 'subsequent', amount: '80', due_date: '2026-05-10', grace_days: '2', cat: '房租', reason: '统一调价' }
+    await dialog.form!.spec.onSubmit!(v)
+    expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({ scope: 'subsequent', amount: 80, due_date: '2026-05-10', grace_days: 2, cat: '房租', reason: '统一调价' })
+    dialog.form!.resolve(v); await settle()
     expect(dialog.toast).toBe('已保存；级联更新了 3 期')
   })
 
@@ -137,6 +161,29 @@ describe('合同详情 · 变更与计划编辑', () => {
     const { w } = await mountApp('/contracts/C-1')
     await tab(w, '收款计划'); await settle()
     expect(w.findAll('.lnk').some((l) => l.text() === '编辑')).toBe(false)
+    expect(w.findAll('button').some((b) => b.text() === '＋ 添加科目账单')).toBe(false)
+  })
+
+  it('收款计划：表格正确显示科目列；可新增科目账单', async () => {
+    const calls = mockApi({ ...base(['contract.view:full', 'plan.edit_unreconciled:full']),
+      'GET /contracts/C-1/payment-plan': () => ({ items: [bill('B1'), bill('B1-T', { cat: '税金', amount: 6 }), bill('B2', { cat: '物业费' })], total: 206 }),
+      'POST /contracts/C-1/bills': () => ({ bill_no: 'BL-202610-M00101', cat: '水电费', amount: 250, due_date: '2026-10-05' }) })
+    const { w } = await mountApp('/contracts/C-1')
+    await tab(w, '收款计划'); await settle()
+    const rows = w.findAll('.tabpane table.tb tbody tr')
+    expect(rows[0].findAll('td')[1].text()).toBe('房租')
+    expect(rows[1].findAll('td')[1].text()).toBe('税金')
+    expect(rows[2].findAll('td')[1].text()).toBe('物业费')
+
+    await w.findAll('button').find((b) => b.text() === '＋ 添加科目账单')!.trigger('click'); await settle()
+    expect(dialog.form!.spec.title).toContain('添加科目账单')
+    expect(dialog.form!.spec.fields.map((f) => f.key)).toEqual(['cat', 'amount', 'due_date', 'grace_days', 'reason'])
+    const v = { cat: '水电费', amount: '250', due_date: '2026-10-05', grace_days: '0', reason: '代收水电' }
+    await dialog.form!.spec.onSubmit!(v)
+    expect(calls.find((c) => c.method === 'POST' && c.path === '/contracts/C-1/bills')!.body)
+      .toEqual({ cat: '水电费', amount: 250, due_date: '2026-10-05', grace_days: 0, reason: '代收水电' })
+    dialog.form!.resolve(v); await settle()
+    expect(dialog.toast).toBe('科目账单已添加')
   })
 })
 

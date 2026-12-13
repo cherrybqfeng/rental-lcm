@@ -46,7 +46,7 @@ async function sign() {
 }
 function exportCsv() {
   const r = rec.value!
-  downloadBlob(`对账-${r.month}-${r.basis === 'receivable' ? '应收' : '已收'}-${todayLocal()}.csv`, toCsv(['承租人', '系统', '源表', '差异', '状态', '说明'],
+  downloadBlob(`对账-${r.month}-${r.basis === 'receivable' ? '应收' : '已收'}-${todayLocal()}.csv`, toCsv(['承租人', '系统（不含税）', '源表（不含税）', '差异（不含税）', '状态', '说明'],
     r.items.map((i: Any) => [i.tenant, i.system, i.source, i.diff, i.status, i.note])))
 }
 async function open(id: number) { const h = history.value.find((x) => x.id === id); if (h) rec.value = h }
@@ -64,16 +64,16 @@ async function open(id: number) { const h = history.value.find((x) => x.id === i
         <h3>发起对账</h3>
         <div class="f-grid" style="grid-template-columns:1fr 1fr 1.6fr">
           <div><label>对账月份</label><input v-model="month" placeholder="YYYY-MM" /></div>
-          <div><label>口径</label><select v-model="basis"><option value="receivable">应收（按应付日所在月）</option><option value="received">已收（按核销日所在月）</option></select></div>
-          <div><label>源表（.xlsx / .csv，含「承租人」与「金额」两列）</label><input type="file" accept=".xlsx,.csv" :disabled="busy" @change="runRecon" /></div>
+          <div><label>口径</label><select v-model="basis"><option value="receivable">应收（不含税，按应付日所在月）</option><option value="received">已收（不含税，按核销日所在月）</option></select></div>
+          <div><label>源表（.xlsx / .csv，含「承租人」与「金额（不含税）」两列）</label><input type="file" accept=".xlsx,.csv" :disabled="busy" @change="runRecon" /></div>
         </div>
       </div>
 
       <div v-if="rec" class="card" style="margin-top:14px">
-        <h3>{{ rec.month }} · {{ rec.basis === 'receivable' ? '应收' : '已收' }} <span class="badge" :class="rec.status === '已签认' ? 'b-ok' : 'b-warn'">{{ rec.status }}</span></h3>
+        <h3>{{ rec.month }} · {{ rec.basis === 'receivable' ? '应收（不含税）' : '已收（不含税）' }} <span class="badge" :class="rec.status === '已签认' ? 'b-ok' : 'b-warn'">{{ rec.status }}</span></h3>
         <div class="kpis">
-          <div class="kpi"><div class="k">系统合计</div><div class="v">{{ fmtMoney(rec.system_total) }}</div></div>
-          <div class="kpi"><div class="k">源表合计</div><div class="v">{{ fmtMoney(rec.source_total) }}</div></div>
+          <div class="kpi"><div class="k">系统合计（不含税）</div><div class="v">{{ fmtMoney(rec.system_total) }}</div></div>
+          <div class="kpi"><div class="k">源表合计（不含税）</div><div class="v">{{ fmtMoney(rec.source_total) }}</div></div>
           <div class="kpi"><div class="k">差异（系统 − 源表）</div><div class="v" :style="rec.diff ? 'color:var(--bad)' : 'color:var(--ok)'">{{ fmtMoney(rec.diff) }}</div></div>
           <div class="kpi"><div class="k">差异项 / 待确认</div><div class="v">{{ rec.items.length }} / {{ pending }}</div></div>
         </div>
@@ -99,7 +99,7 @@ async function open(id: number) { const h = history.value.find((x) => x.id === i
         <table class="tb"><thead><tr><th>月份</th><th>口径</th><th class="num">系统</th><th class="num">源表</th><th class="num">差异</th><th>状态</th><th>发起人</th><th>时间</th></tr></thead>
           <tbody>
             <tr v-for="h in history" :key="h.id" class="row-click" @click="open(h.id)">
-              <td class="mono">{{ h.month }}</td><td>{{ h.basis === 'receivable' ? '应收' : '已收' }}</td><td class="num">{{ fmtMoney(h.system_total) }}</td><td class="num">{{ fmtMoney(h.source_total) }}</td>
+              <td class="mono">{{ h.month }}</td><td>{{ h.basis === 'receivable' ? '应收（不含税）' : '已收（不含税）' }}</td><td class="num">{{ fmtMoney(h.system_total) }}</td><td class="num">{{ fmtMoney(h.source_total) }}</td>
               <td class="num">{{ fmtMoney(h.diff) }}</td><td><span class="badge" :class="h.status === '已签认' ? 'b-ok' : 'b-warn'">{{ h.status }}</span></td><td>{{ h.created_by }}</td><td class="mono">{{ h.created_at }}</td>
             </tr>
             <tr v-if="!history.length"><td colspan="8" class="empty">{{ loading ? '载入中…' : '暂无对账记录' }}</td></tr>

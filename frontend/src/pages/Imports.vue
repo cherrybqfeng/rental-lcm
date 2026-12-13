@@ -15,10 +15,10 @@ const route = useRoute()
 const router = useRouter()
 const SOURCES: Record<string, { name: string; hint: string; header: string[]; sample: string[] }> = {
   contract_catalog: { name: '合同目录（存量合同）', hint: '每行一份合同；多个房号用「、」分隔，面积按房号平均分摊；房号格式 楼|幢|房号，如 3|A|1203。',
-    header: ['合同号', '承租人', '房号', '面积', '月租金', '起租日', '到期日', '状态', '签约日', '押金', '备注'],
+    header: ['合同号', '承租人', '房号', '面积', '月租金（不含税）', '起租日', '到期日', '状态', '签约日', '押金（不含税）', '备注'],
     sample: ['2024-001', '示例公司', '3|A|1203', '168', '12775', '2024-05-01', '2027-04-30', '在租', '2024-04-01', '38325', ''] },
   ledger: { name: '应收台账（存量账单与收款）', hint: '每行一笔应收账单；填「已收」会同时生成核销记录。须先导入合同目录。',
-    header: ['合同号', '应付日', '应收', '已收', '科目', '期间起', '期间止', '收款日', '凭证号'],
+    header: ['合同号', '应付日', '应收（不含税）', '已收（不含税）', '科目', '期间起', '期间止', '收款日', '凭证号'],
     sample: ['2024-001', '2024-05-05', '38640', '38640', '房租', '2024-05-01', '2024-07-31', '2024-05-06', 'TF-20240506'] },
 }
 const source = ref<string>(String(route.query.source ?? '') in SOURCES ? String(route.query.source) : 'contract_catalog')
@@ -83,7 +83,7 @@ function exportReport() {
 function again() { batch.value = null; result.value = null; mapping.value = {} }
 function totalsRows(t: Any): [string, string, string][] {
   const f = t.file, s = t.system
-  return Object.keys(f).map((k) => [({ contracts: '合同份数', area: '面积合计 ㎡', monthly_rent: '月租金合计', rows: '行数', amount: '应收合计', received: '已收合计', outstanding: '未收合计' } as Any)[k] ?? k,
+  return Object.keys(f).map((k) => [({ contracts: '合同份数', area: '面积合计 ㎡', monthly_rent: '月租金合计（不含税）', rows: '行数', amount: '应收合计（不含税）', received: '已收合计（不含税）', outstanding: '未收合计（不含税）' } as Any)[k] ?? k,
     String(['area', 'monthly_rent', 'amount', 'received', 'outstanding'].includes(k) ? fmtMoney(f[k]).replace('¥', '') : f[k]), String(['area', 'monthly_rent', 'amount', 'received', 'outstanding'].includes(k) ? fmtMoney(s[k]).replace('¥', '') : s[k])])
 }
 const ST: Record<string, [string, string]> = { uploaded: ['已上传', 'b-gray'], mapped: ['已映射', 'b-info'], validated: ['已校验', 'b-warn'], executed: ['已导入', 'b-ok'] }
@@ -114,7 +114,7 @@ const ST: Record<string, [string, string]> = { uploaded: ['已上传', 'b-gray']
             <input type="file" accept=".xlsx,.csv" :disabled="busy" @change="upload" />
           </div>
         </div>
-        <div style="font-size:12px;color:#5b6673;margin-top:12px;line-height:1.8">{{ SOURCES[source].hint }}<br />必填列：{{ source === 'contract_catalog' ? '合同号、承租人、房号、面积、月租金、起租日、到期日' : '合同号、应付日、应收' }}。表头名可不同，下一步手动映射。</div>
+        <div style="font-size:12px;color:#5b6673;margin-top:12px;line-height:1.8">{{ SOURCES[source].hint }}<br />必填列：{{ source === 'contract_catalog' ? '合同号、承租人、房号、面积、月租金（不含税）、起租日、到期日' : '合同号、应付日、应收（不含税）' }}。表头名可不同，下一步手动映射。</div>
       </div>
 
       <div v-if="step === 2" class="card">

@@ -6,7 +6,6 @@ import { api, token } from '../api/client'
 import { applyMe, auth, loadMe } from '../stores/auth'
 import { run } from '../composables/usePage'
 import { toast } from '../stores/dialog'
-import { signInWithWorkBuddy } from '../cloudAuth'
 
 const router = useRouter()
 const mode = ref<'login' | 'change'>('login')
@@ -40,14 +39,6 @@ async function login() {
   applyMe(await api('/auth/me'))
   password.value = ''
   await router.replace({ name: 'overview' })
-}
-
-async function workbuddyLogin() {
-  error.value = ''
-  busy.value = true
-  const err = await signInWithWorkBuddy()
-  busy.value = false
-  if (err) error.value = err
 }
 
 async function change() {
@@ -101,15 +92,8 @@ async function change() {
         <div style="font-size:11.5px;color:#8a96ad;margin:10px 0 16px">登录失败 5 次将锁定 15 分钟；会话 12 小时有效</div>
         <div v-if="error" style="color:var(--bad);font-size:12px;margin-bottom:8px">{{ error }}</div>
         <button class="btn btn-p" type="submit" style="width:100%;padding:9px" :disabled="busy">{{ mode === 'login' ? '登 录' : '修 改' }}</button>
-        <template v-if="mode === 'login'">
-          <div style="display:flex;align-items:center;gap:10px;margin:16px 0 12px;color:var(--muted-foreground);font-size:12px">
-            <span style="flex:1;height:1px;background:var(--border)"></span><span>或</span><span style="flex:1;height:1px;background:var(--border)"></span>
-          </div>
-          <a v-if="wecomEnabled" class="btn" href="/api/v1/auth/wecom/authorize" style="display:block;width:100%;padding:9px;text-align:center;text-decoration:none">企业微信登录</a>
-          <button class="btn" type="button" style="width:100%;padding:9px;margin-top:8px" :disabled="busy" @click="workbuddyLogin">使用 WorkBuddy 登录</button>
-          <div style="font-size:11px;color:var(--muted-foreground);margin-top:8px;line-height:1.6">
-            WorkBuddy 登录用于把合同附件保存到云端存储；业务权限仍由系统账号决定。
-          </div>
+        <template v-if="mode === 'login' && wecomEnabled">
+          <a class="btn" href="/api/v1/auth/wecom/authorize" style="display:block;width:100%;padding:9px;margin-top:12px;text-align:center;text-decoration:none">企业微信登录</a>
         </template>
       </form>
     </div>

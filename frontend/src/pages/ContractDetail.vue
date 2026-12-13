@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { api } from '../api/client'
-import { cloud, cloudSession } from '../cloud'
+import { api, apiBlob } from '../api/client'
 import PayDialog from '../components/PayDialog.vue'
 import { run, usePage } from '../composables/usePage'
 import { can } from '../stores/auth'
 import { confirmBox, formAction, openForm, toast } from '../stores/dialog'
-import { NEXT_LC, billStatus, dash, fmtArea, fmtMoney, fmtPct, lcLabel, REASON, todayLocal } from '../lib/format'
+import { CATS, NEXT_LC, billStatus, dash, fmtArea, fmtMoney, fmtPct, lcLabel, REASON, todayLocal } from '../lib/format'
 import type { PayBill } from '../lib/payments'
 import { CHANGE_HELP, CHANGE_STATUS, CHANGE_TYPES, afterPayload, baLines, typeFields } from '../lib/changes'
 import type { Any, Field } from '../lib/forms'
@@ -21,13 +20,20 @@ const receipts = ref<{ items: Any[]; total: number }>({ items: [], total: 0 })
 const changes = ref<Any[]>([])
 const approvals = ref<Any[]>([])
 const docs = ref<Any[]>([])
+const entities = ref<Any[]>([])
+const accounts = ref<Any[]>([])
+const rates = ref<Any[]>([])
 const tab = ref('basic')
 const payFor = ref<string | null | undefined>(undefined) // undefined=关闭；string=预选账单
 const enc = encodeURIComponent(props.no)
 
 const { loading, denied, reload } = usePage(async () => {
-  const [d, u, p] = await Promise.all([api(`/contracts/${enc}`), api(`/contracts/${enc}/units`), api(`/contracts/${enc}/payment-plan`)])
+  const [d, u, p, e, a, t] = await Promise.all([
+    api(`/contracts/${enc}`), api(`/contracts/${enc}/units`), api(`/contracts/${enc}/payment-plan`),
+    api('/entities').catch(() => ({ items: [] })), api('/bank-accounts').catch(() => ({ items: [] })), api('/tax-rates').catch(() => ({ items: [] })),
+  ])
   c.value = d; units.value = u.items; plan.value = p
+  entities.value = e.items; accounts.value = a.items; rates.value = t.items
   await loadTab()
 })
 
@@ -59,16 +65,19 @@ async function transition(to: string, label: string) {
 }
 async function genPlan() {
   const redo = plan.value.items.length > 0
-  const confirmMsg = redo ? '重新生成将作废现有（未核销的）收款计划并按合同条款重算，确认？' : '按合同条款生成收款计划？'
+  const confirmMsg = redo ? '重新生成将作废现有（未核销的）收款计划并按合同条款重算；计划从生效日起覆盖免租期，房租按税率附税金账单，确认？' : '按合同条款生成收款计划？计划从生效日起覆盖免租期，房租将按税率附带生成「税金」账单。'
   const fields: Field[] = [
-    { key: 'start_date', label: '起付日期', type: 'date', value: c.value?.rent_start ?? '' },
+    { key: 'start_date', label: '起付日期（默认生效日）', type: 'date', value: c.value?.effective_date ?? c.value?.rent_start ?? '' },
     { key: 'cycle_months', label: '付款频率', type: 'select', value: '3', options: [
       { value: '1', label: '月付' }, { value: '3', label: '季付' }, { value: '12', label: '年付' }
+    ]},
+    { key: 'free_mode', label: '免租期处理', type: 'select', value: 'zero', options: [
+      { value: 'zero', label: '免租期金额为 0' }, { value: 'spread', label: '折后净额摊到各期' }
     ]},
   ]
   const v = await openForm({ title: '生成收款计划', sub: confirmMsg, submit: '生成', wide: true, fields })
   if (!v) return
-  const body: Any = {}
+  const body: Any = { free_mode: v.free_mode || 'zero' }
   if (v.start_date) body.start_date = v.start_date
   if (v.cycle_months) body.cycle_months = Number(v.cycle_months)
   if (await run(() => api(`/contracts/${enc}/payment-plan`, { method: 'POST', body }), '收款计划已生成')) { tab.value = 'plan'; await reload() }
@@ -79,8 +88,8 @@ async function edit() {
     { key: 'area', label: '面积 ㎡', type: 'number', value: String(c.value?.area ?? ''), required: true },
     { key: 'rent_start', label: '起租日', type: 'date', value: c.value?.rent_start ?? '', required: true },
     { key: 'end_date', label: '到期日', type: 'date', value: c.value?.end_date ?? '', required: true },
-    { key: 'monthly_rent', label: '月租金', type: 'number', value: String(c.value?.monthly_rent ?? ''), required: true },
-    { key: 'price_day', label: '日单价 元/㎡/天', type: 'number', value: String(c.value?.price_day ?? '') },
+    { key: 'monthly_rent', label: '月租金（不含税）', type: 'number', value: String(c.value?.monthly_rent ?? ''), required: true },
+    { key: 'price_day', label: '日单价 元/㎡/天（不含税）', type: 'number', value: String(c.value?.price_day ?? '') },
     { key: 'escalation', label: '递增比例', type: 'number', value: String(c.value?.escalation ?? 0) },
     { key: 'pay_terms', label: '付款方式', value: c.value?.pay_terms ?? '', full: true },
     { key: 'remark', label: '备注', type: 'textarea', value: c.value?.remark ?? '', full: true, maxLength: 300 }] },
@@ -91,6 +100,32 @@ async function edit() {
       price_day: v.price_day ? Number(v.price_day) : null,
       escalation: v.escalation ? Number(v.escalation) : 0,
     } }), '已保存')
+  if (ok) await reload()
+}
+
+const canBilling = computed(() => can('receivable.manage', 'full'))
+async function editBilling() {
+  const entityOpts = entities.value.map((e) => ({ value: String(e.id), label: e.legal_entity + (e.is_valid ? '' : '（已停用）') }))
+  const accountOpts = accounts.value.map((a) => ({ value: String(a.id), label: `${a.entity_name} · ${a.bank} ${a.account_no}${a.is_valid ? '' : '（已停用）'}` }))
+  const rateOpts = rates.value.map((t) => ({ value: String(t.id), label: `${t.label}（${t.rate}%）${t.is_valid ? '' : '（已停用）'}` }))
+  const ok = await formAction({
+    title: `维护结算信息 · ${props.no}`,
+    sub: '默认开票；开票时按所选税率，不开票时适用税率固定 0%。系统金额统一为不含税口径，税率仅作开票信息，不参与金额换算',
+    wide: true,
+    fields: [
+      { key: 'entity_id', label: '合作主体', type: 'select', value: String(c.value?.entity_id ?? ''), options: [{ value: '', label: '— 未设置 —' }, ...entityOpts] },
+      { key: 'account_id', label: '收款账号', type: 'select', value: String(c.value?.account_id ?? ''), options: [{ value: '', label: '— 未设置 —' }, ...accountOpts] },
+      { key: 'tax_rate_id', label: '税率（覆盖主体默认）', type: 'select', value: String(c.value?.tax_rate_id ?? ''), options: [{ value: '', label: '— 沿用主体默认 / 不设置 —' }, ...rateOpts] },
+      { key: 'need_invoice', label: '是否开票', type: 'select', value: c.value?.need_invoice !== false ? '是' : '否', options: [{ value: '是', label: '是' }, { value: '否', label: '否' }] },
+      { key: 'reason', label: '变更原因', required: true, full: true, placeholder: '如：结算主体调整 / 更换收款账号' },
+    ],
+  }, (v) => api(`/contracts/${enc}/billing`, { method: 'PATCH', body: {
+    entity_id: v.entity_id ? Number(v.entity_id) : null,
+    account_id: v.account_id ? Number(v.account_id) : null,
+    tax_rate_id: v.need_invoice === '是' && v.tax_rate_id ? Number(v.tax_rate_id) : null,
+    need_invoice: v.need_invoice === '是',
+    reason: v.reason,
+  } }), '结算信息已更新')
   if (ok) await reload()
 }
 async function deleteDraft() {
@@ -168,14 +203,16 @@ async function editBill(b: Any) {
       { value: 'this', label: '仅该帐期' },
       { value: 'subsequent', label: '该帐期及后续所有帐期（根据付款频率重算应付日）' }
     ]},
-    { key: 'amount', label: '应收金额（元）', type: 'number', required: true, min: 0, value: String(b.amount) },
+    { key: 'amount', label: '应收金额（元，不含税）', type: 'number', required: true, min: 0, value:String(b.amount) },
     { key: 'due_date', label: '应付日', type: 'date', required: true, value: b.due_date },
     { key: 'grace_days', label: '宽限天数', type: 'number', min: 0, value: String(b.grace_days ?? 0) },
+    { key: 'cat', label: '收款科目', type: 'select', value: b.cat ?? '房租', options: CATS.map((x) => ({ value: x, label: x })) },
     { key: 'reason', label: '修改原因', required: true, full: true, placeholder: '如：协商减免 / 开票调整' }] },
     (v) => api(`/receivables/${encodeURIComponent(b.bill_no)}/edit`, { method: 'PATCH', body: {
       amount: Number(v.amount),
       due_date: v.due_date,
       grace_days: Number(v.grace_days),
+      cat: v.cat,
       scope: v.scope,
       reason: v.reason
     } }))
@@ -227,6 +264,21 @@ async function editBill(b: Any) {
   }
 }
 
+async function addBill() {
+  const ok = await formAction({ title: `添加科目账单 · ${props.no}`,
+    sub: '手动新增一笔账单（如物业费 / 水电费 / 押金），计入收款计划合计；写入审计', submit: '添加', fields: [
+      { key: 'cat', label: '收款科目', type: 'select', required: true, value: '物业费', options: CATS.map((x) => ({ value: x, label: x })) },
+      { key: 'amount', label: '应收金额（元，不含税）', type: 'number', required: true, min: 0, value:'' },
+      { key: 'due_date', label: '应付日', type: 'date', required: true, value: todayLocal() },
+      { key: 'grace_days', label: '宽限天数', type: 'number', min: 0, value: '0' },
+      { key: 'reason', label: '添加原因', required: true, full: true, maxLength: 300, placeholder: '如：代收水电 / 物业费补收' }] },
+    (v) => api(`/contracts/${enc}/bills`, { method: 'POST', body: {
+      cat: v.cat, amount: Number(v.amount), due_date: v.due_date,
+      grace_days: Number(v.grace_days), reason: v.reason
+    } }))
+  if (ok) { toast('科目账单已添加'); await reload() }
+}
+
 async function upload(e: Event) {
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
@@ -236,19 +288,13 @@ async function upload(e: Event) {
     { key: 'doc_type', label: '文档类型', type: 'select', value: '主合同', options: ['主合同', '补充协议', '交付验收单', '其他'].map((x) => ({ value: x, label: x })) },
     { key: 'signed', label: '是否签署版', type: 'select', value: 'false', options: [{ value: 'true', label: '是（签署版扫描件）' }, { value: 'false', label: '否' }] }] },
     async (m) => {
-      const session = await cloudSession()
-      if (!session) throw new Error('请先用 WorkBuddy 登录以启用云端附件存储')
-      const sha = await sha256(file)
-      const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin'
-      const path = cloud.storage.sharedPath(session.user.id, `contracts/${enc}/${Date.now()}-${sha.slice(0, 12)}.${ext}`)
-      const up = await cloud.storage.upload(path, file, { contentType: file.type })
-      if (up.error) throw new Error(up.error.message || '云端上传失败')
-      return api(`/contracts/${enc}/documents`, { method: 'POST', body: {
-        cloud_path: up.data.path, name: file.name, mime: file.type, size: file.size,
-        sha256: sha, doc_type: m.doc_type, signed_flag: m.signed,
-      } })
+      const form = new FormData()
+      form.append('file', file)
+      form.append('doc_type', m.doc_type)
+      form.append('signed_flag', m.signed)
+      return api(`/contracts/${enc}/documents`, { method: 'POST', body: form })
     },
-    '文档已上传到云端（SHA-256 已记录）')
+    '文档已上传（SHA-256 已记录）')
   if (ok) await loadTab()
 }
 async function uploadMainContract() {
@@ -258,40 +304,30 @@ async function uploadMainContract() {
   input.onchange = async (e: Event) => {
     const file = (e.target as HTMLInputElement).files?.[0]
     if (!file) return
-    const session = await cloudSession()
-    if (!session) { toast('请先用 WorkBuddy 登录以启用云端附件存储'); return }
-    const sha = await sha256(file)
-    const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin'
-    const path = cloud.storage.sharedPath(session.user.id, `contracts/${enc}/${Date.now()}-${sha.slice(0, 12)}.${ext}`)
-    const up = await cloud.storage.upload(path, file, { contentType: file.type })
-    if (up.error) { toast(up.error.message || '云端上传失败'); return }
-    const res = await api(`/contracts/${enc}/documents`, { method: 'POST', body: {
-      cloud_path: up.data.path, name: file.name, mime: file.type, size: file.size,
-      sha256: sha, doc_type: '主合同', signed_flag: true,
-    } })
+    const form = new FormData()
+    form.append('file', file)
+    form.append('doc_type', '主合同')
+    form.append('signed_flag', 'true')
+    const res = await api(`/contracts/${enc}/documents`, { method: 'POST', body: form })
     if (res) { toast('主合同签署版已上传'); await loadTab() }
   }
   input.click()
 }
 
-/** 计算文件 SHA-256（Web Crypto），与后端留证一致。 */
-async function sha256(file: File): Promise<string> {
-  const buf = await file.arrayBuffer()
-  const digest = await crypto.subtle.digest('SHA-256', buf)
-  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('')
-}
-
-/** 从云端下载附件：短时签名 URL，不落盘、不记录日志。 */
+/** 从本地文档库下载附件（带令牌 GET，后端按 RBAC 校验）。 */
 async function download(d: Any) {
-  if (!d.cloud_path) { toast('该附件存放在本地文档库，云端不可下载'); return }
-  const { data, error } = await cloud.storage.createSignedUrl(d.cloud_path, 600)
-  if (error || !data?.signedUrl) { toast(error?.message || '生成下载链接失败'); return }
-  const a = document.createElement('a')
-  a.href = data.signedUrl
-  a.download = d.name || 'download'
-  a.target = '_blank'
-  a.rel = 'noopener'
-  a.click()
+  if (d.cloud_path) { toast('该附件为历史云端文件，本地不可下载'); return }
+  try {
+    const blob = await apiBlob(`/contracts/${enc}/documents/${encodeURIComponent(d.doc_id)}/file`)
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = d.name || 'download'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (e: any) {
+    toast(e?.message || '下载失败')
+  }
 }
 </script>
 
@@ -307,9 +343,10 @@ async function download(d: Any) {
         <div class="acts">
           <span class="badge" :class="lc[1]" style="padding:5px 12px">{{ lc[0] }}</span>
           <button v-if="canEdit" class="btn btn-o" @click="edit">编辑</button>
+          <button v-if="canBilling" class="btn btn-o" @click="editBilling">维护结算信息</button>
           <button v-if="canDeleteDraft" class="btn btn-w" @click="deleteDraft">删除草稿</button>
           <button v-if="showUploadDoc" class="btn btn-o" @click="uploadMainContract">上传合同</button>
-          <button v-if="canPlan" class="btn btn-o" @click="genPlan">{{ plan.items.length ? '重新生成收款计划' : '生成收款计划' }}</button>
+          <button v-if="canPlan" class="btn btn-o" title="按付款方式生成租金期次、对应税金与押金应收，自动进入应收台账" @click="genPlan">{{ plan.items.length ? '重新生成收款计划' : '生成收款计划' }}</button>
           <button v-for="n in next" :key="n.to" class="btn btn-p" @click="transition(n.to, n.label)">{{ n.label }}</button>
           <button v-if="canExit" class="btn btn-w" @click="startExit">发起退租</button>
         </div>
@@ -330,13 +367,16 @@ async function download(d: Any) {
               <span class="dt">免租期</span><span class="dv mono">{{ c.free_start ? `${c.free_start} ~ ${dash(c.free_end)}（${freeDays} 天）` : '—' }}</span><span></span>
               <span class="dt">起租日</span><span class="dv mono">{{ dash(c.rent_start) }}</span><span></span>
               <span class="dt">到期日</span><span class="dv mono">{{ dash(c.end_date) }}</span><span></span>
+              <span class="dt">物业期间</span><span class="dv mono">{{ c.prop_start_date ? `${c.prop_start_date} ~ ${dash(c.prop_end_date || c.end_date)}` : '—' }}</span><span></span>
               <span class="dt">退租交还日</span><span class="dv mono">{{ dash(c.vacate_date) }}</span><span></span>
             </div>
             <div style="border-top:1px dashed var(--line);margin:12px 0"></div>
             <div class="dl">
-              <span class="dt">月租金</span><span class="dv mono">{{ fmtMoney(c.monthly_rent) }}</span><span></span>
+              <span class="dt">月租金（不含税）</span><span class="dv mono">{{ fmtMoney(c.monthly_rent) }}</span><span></span>
               <span class="dt">日单价</span><span class="dv mono">{{ c.price_day != null ? `¥${Number(c.price_day).toFixed(2)} /㎡·天` : '—' }}</span><span></span>
-              <span class="dt">押金</span><span class="dv mono">{{ dash(c.pay_terms) }} · {{ fmtMoney(c.deposit_amount) }}</span><span></span>
+              <span class="dt">物业单价（不含税）</span><span class="dv mono">{{ c.prop_unit_price != null ? `¥${Number(c.prop_unit_price).toFixed(2)} /㎡·月` : '—' }}</span><span></span>
+              <span class="dt">物业计算面积 / 月物业费</span><span class="dv mono">{{ c.prop_area != null ? `${fmtArea(c.prop_area)} ㎡ / ${fmtMoney(c.prop_price_month)}` : '—' }}</span><span></span>
+              <span class="dt">押金（不含税）</span><span class="dv mono">{{ dash(c.pay_terms) }} · {{ fmtMoney(c.deposit_amount) }}</span><span></span>
               <span class="dt">递增</span><span class="dv mono">{{ c.escalation ? `第 2 年起 ${+(c.escalation * 100).toFixed(2)}% · 基数=${dash(c.escalation_base)}` : '无' }}</span><span></span>
               <span class="dt">NER</span><span class="dv mono">{{ c.ner != null ? `¥${Number(c.ner).toFixed(2)} /㎡·天` : '—' }}</span>
               <span v-if="c.concession_rate != null" class="badge" :class="c.concession_rate > 0.08 ? 'b-warn' : 'b-ok'">让利 {{ fmtPct(c.concession_rate) }}</span><span v-else></span>
@@ -346,10 +386,12 @@ async function download(d: Any) {
             <h3>关联与快照</h3>
             <div class="dl">
               <span class="dt">承租方</span><span class="dv">{{ c.tenant }} <span class="mono" style="color:#8a96ad">{{ c.tenant_id }}</span></span><span></span>
-              <span class="dt">成交渠道</span><span class="dv">{{ dash(c.agent_id) }}</span><span></span>
-              <span class="dt">是否开票</span><span class="dv">{{ c.tax_included ? '是' : '否' }}</span><span></span>
-              <span class="dt">税率快照</span><span class="dv mono">{{ c.tax_point != null ? `${+(c.tax_point * 100).toFixed(2)}%` : '—' }}</span><span></span>
-              <span class="dt">收款账号快照</span><span class="dv mono">{{ dash(c.account_no) }}</span><span></span>
+              <span class="dt">成交渠道</span><span class="dv">{{ dash(c.agent_name || c.agent_id) }} <span v-if="c.agent_name && c.agent_id" class="mono" style="color:#8a96ad;font-size:11px">{{ c.agent_id }}</span></span><span></span>
+              <span class="dt">合作主体</span><span class="dv">{{ dash(c.entity_name) }} <span v-if="c.entity_credit_code" class="mono" style="color:#8a96ad;font-size:11px">{{ c.entity_credit_code }}</span></span><span></span>
+              <span class="dt">收款账号</span><span class="dv mono">{{ dash(c.account_no) }} <span v-if="c.account_bank" style="color:#8a96ad">{{ c.account_bank }}</span></span><span></span>
+              <span class="dt">适用税率</span><span class="dv mono">{{ c.tax_point != null ? `${+(c.tax_point * 100).toFixed(2)}%` : '—' }} <span v-if="c.tax_rate_label" class="badge b-info">{{ c.tax_rate_label }}</span><span v-else-if="c.entity_default_tax_point != null" style="color:#8a96ad;font-size:11px">主体默认 {{ c.entity_default_tax_point }}%</span></span><span></span>
+              <span class="dt">是否开票</span><span class="dv">{{ c.need_invoice ? '是' : '否' }}</span><span></span>
+              <span class="dt">金额口径</span><span class="dv">{{ c.amount_basis || '不含税' }} <span style="color:#8a96ad;font-size:11px">税率用于生成税金账单，不反向换算主体金额</span></span><span></span>
               <span class="dt">签署方式 / 状态</span><span class="dv mono">{{ dash(c.sign_mode) }} / {{ dash(c.sign_status) }}</span><span></span>
               <span class="dt">法定送达地址</span><span class="dv">{{ dash(c.notice_address) }}</span><span></span>
               <span class="dt">续租通知</span><span class="dv">提前 {{ dash(c.renew_notice_days) }} 天</span><span></span>
@@ -377,26 +419,28 @@ async function download(d: Any) {
       </div>
 
       <div v-show="tab === 'plan'" class="tabpane on">
+        <div style="display:flex;justify-content:flex-end;margin-bottom:8px">
+          <button v-if="canEditPlan" class="btn btn-o" @click="addBill">＋ 添加科目账单</button>
+        </div>
         <div class="card t">
           <table class="tb">
-            <thead><tr><th>期数</th><th>科目</th><th>起止</th><th>应付日</th><th class="num">应收</th><th class="num">已收</th><th>税率</th><th>状态</th><th>操作</th></tr></thead>
+            <thead><tr><th>期数</th><th>科目</th><th>起止</th><th>应付日</th><th class="num">应收（不含税）</th><th class="num">已收（不含税）</th><th>税率（开票信息）</th><th>状态</th><th>操作</th></tr></thead>
             <tbody>
               <tr v-for="(b, i) in plan.items" :key="b.bill_no">
-                <td v-if="b.cat === '押金'" class="badge b-warn">押金</td>
-                <td v-else>{{ i + 1 }}</td>
-                <td v-if="b.cat !== '押金'" class="mono">{{ b.period_from }} ~ {{ b.period_to }}</td>
-                <td v-else class="mono">—</td>
+                <td>{{ i + 1 }}</td>
+                <td><span class="badge" :class="b.cat === '房租' ? 'b-info' : 'b-warn'">{{ dash(b.cat) }}</span></td>
+                <td class="mono">{{ b.cat === '押金' ? '—' : `${b.period_from} ~ ${b.period_to}` }}</td>
                 <td class="mono">{{ b.due_date }}</td>
                 <td class="num">{{ fmtMoney(b.amount) }}</td><td class="num">{{ fmtMoney(b.received) }}</td>
                 <td class="mono">{{ b.tax_point != null ? `${+(b.tax_point * 100).toFixed(2)}%` : '—' }}</td>
                 <td><span class="badge" :class="billStatus(b)[1]">{{ billStatus(b)[0] }}</span></td>
-                <td class="op"><span v-if="b.outstanding > 0 && can('receivable.manage', 'full')" class="lnk" @click="payFor = b.bill_no">核销</span><span v-if="canEditPlan && !b.received && b.cat !== '押金'" class="lnk" style="margin-left:8px" @click="editBill(b)">编辑</span></td>
+                <td class="op"><span v-if="b.outstanding > 0 && can('receivable.manage', 'full')" class="lnk" @click="payFor = b.bill_no">核销</span><span v-if="canEditPlan && !b.received" class="lnk" style="margin-left:8px" @click="editBill(b)">编辑</span></td>
               </tr>
               <tr v-if="!plan.items.length"><td colspan="9" class="empty">尚未生成收款计划{{ canPlan ? '，可点右上角「生成收款计划」' : '' }}</td></tr>
             </tbody>
           </table>
           <div v-if="plan.items.length" style="display:flex;padding:9px 10px;border-top:1px solid var(--line);background:#f7f9fc;font-size:12px;font-weight:700">
-            <span style="flex:1">合计（{{ plan.items.length }} 期 · {{ dash(c.pay_terms) }}）</span><span class="mono">{{ fmtMoney(plan.total) }}</span>
+            <span style="flex:1">合计（不含税，{{ plan.items.length }} 条账单 · {{ dash(c.pay_terms) }}）</span><span class="mono">{{ fmtMoney(plan.total) }}</span>
           </div>
         </div>
       </div>
@@ -404,7 +448,7 @@ async function download(d: Any) {
       <div v-show="tab === 'records'" class="tabpane on">
         <div class="card t">
           <table class="tb">
-            <thead><tr><th>收款日</th><th>账单 / 期间</th><th>科目</th><th class="num">金额</th><th>凭证号</th><th>经办</th><th>备注</th><th>操作</th></tr></thead>
+            <thead><tr><th>收款日</th><th>账单 / 期间</th><th>科目</th><th class="num">金额（不含税）</th><th>凭证号</th><th>经办</th><th>备注</th><th>操作</th></tr></thead>
             <tbody>
               <tr v-for="(r, i) in receipts.items" :key="i" :style="r.is_reversal || r.reversed ? 'color:#8a96ad' : ''">
                 <td class="mono">{{ r.paid_date }}</td><td class="mono">{{ r.bill_no }} · {{ r.period_from }}~{{ r.period_to }}</td><td>{{ r.cat }}</td>
@@ -414,7 +458,7 @@ async function download(d: Any) {
               <tr v-if="!receipts.items.length"><td colspan="8" class="empty">暂无收款记录</td></tr>
             </tbody>
           </table>
-          <div v-if="receipts.items.length" style="display:flex;padding:9px 10px;border-top:1px solid var(--line);background:#f7f9fc;font-size:12px;font-weight:700"><span style="flex:1">已收合计</span><span class="mono">{{ fmtMoney(receipts.total) }}</span></div>
+          <div v-if="receipts.items.length" style="display:flex;padding:9px 10px;border-top:1px solid var(--line);background:#f7f9fc;font-size:12px;font-weight:700"><span style="flex:1">已收合计（不含税）</span><span class="mono">{{ fmtMoney(receipts.total) }}</span></div>
         </div>
       </div>
 
@@ -472,9 +516,9 @@ async function download(d: Any) {
             <tbody>
               <tr v-for="d in docs" :key="d.doc_id"><td>{{ d.name }}</td><td>{{ d.doc_type }}</td><td>V{{ d.version }}</td><td><span v-if="d.signed_flag" class="badge b-ok">是</span><template v-else>—</template></td>
                 <td class="num">{{ (d.size / 1024).toFixed(1) }} KB</td><td class="mono" :title="d.sha256">{{ String(d.sha256).slice(0, 16) }}…</td><td class="mono">{{ d.upload_at }}</td>
-                <td><span class="badge" :class="d.cloud_path ? 'b-ok' : ''">{{ d.cloud_path ? '云端' : '本地' }}</span></td>
+                <td><span class="badge" :class="d.cloud_path ? 'b-warn' : 'b-ok'">{{ d.cloud_path ? '历史云端' : '本地' }}</span></td>
                 <td>
-                  <a v-if="d.cloud_path" class="btn btn-o btn-s" style="cursor:pointer" @click="download(d)">下载</a><template v-else>—</template>
+                  <a v-if="!d.cloud_path" class="btn btn-o btn-s" style="cursor:pointer" @click="download(d)">下载</a><template v-else>—</template>
                 </td></tr>
               <tr v-if="!docs.length"><td colspan="9" class="empty">暂无文档{{ c.lc === 'pending_sign' ? '；确认签署前须上传签署版扫描件' : '' }}</td></tr>
             </tbody>

@@ -57,7 +57,6 @@ class Command(BaseCommand):
             units = self._units(buildings)
             tenants = self._tenants(c)
             agents = self._agents(c)
-            self._fee_rules(c)
             contracts = self._contracts(c, tenants, units, agents, today)
             self._receivables(c, contracts, today)
             self._commissions(c, contracts)
@@ -74,7 +73,7 @@ class Command(BaseCommand):
     # ------------------------------------------------------------------
     def _reset(self):
         # 按依赖顺序删除业务数据，保留 accounts 角色权限与 admin
-        from apps.lcm.models import AgencyFeeRule, Change, Document, ImportBatch, Reconciliation, Reminder, ReminderRule
+        from apps.lcm.models import Change, Document, ImportBatch, Reconciliation, Reminder, ReminderRule
         # 先删直接引用 Contract 的子表
         Document.objects.all().delete()
         Reminder.objects.all().delete()
@@ -91,7 +90,6 @@ class Command(BaseCommand):
         Tenant.objects.all().delete()
         Agent.objects.all().delete()
         ReminderRule.objects.all().delete()
-        AgencyFeeRule.objects.all().delete()
         self.stdout.write("已清空旧业务数据")
 
     def _buildings(self):
@@ -154,22 +152,18 @@ class Command(BaseCommand):
 
     def _agents(self, c):
         specs = [
-            ("德诚房地产代理", "中介机构", "季结", 180),
-            ("优铺商业地产", "中介机构", "月结", 120),
-            ("联行顾问有限公司", "个人代理", "季结", 90),
+            ("德诚房地产代理", "中介机构", "季结", 180, "1.5", 50, 90),
+            ("优铺商业地产", "中介机构", "月结", 120, "1.2", 40, 60),
+            ("联行顾问有限公司", "个人代理", "季结", 90, "1.0", 30, 120),
         ]
         out = []
-        for name, typ, cycle, protect in specs:
+        for name, typ, cycle, protect, months, renew_pct, gap_days in specs:
             r = c.post("/api/v1/agents", {"agent": name, "agent_type": typ,
-                                          "settle_cycle": cycle, "protection_days": protect}, format="json")
+                                          "settle_cycle": cycle, "protection_days": protect,
+                                          "fee_rule": {"months": months, "renew_pct": renew_pct, "gap_days": gap_days}}, format="json")
             assert r.status_code == 201, (r.status_code, r.content[:300])
             out.append(Agent.objects.get(agent_id=r.data["agent_id"]))
         return out
-
-    def _fee_rules(self, c):
-        r = c.post("/api/v1/agents/agency-fee-rules",
-                   {"effective_from": d(date(2024, 1, 1)), "months": 1.5, "renew_pct": 50}, format="json")
-        assert r.status_code == 201, (r.status_code, r.content[:300])
 
     def _contracts(self, c, tenants, units, agents, today):
         """造 6 份合同，日期错位形成不同生命周期状态。"""

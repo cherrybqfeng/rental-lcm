@@ -3,7 +3,8 @@ from decimal import Decimal as D
 
 import pytest
 
-from domain.plan_engine import generate_plan, parse_pay_terms, plan_total
+from domain.plan_engine import (daily_rates, generate_plan, parse_pay_terms, periods_with_zero_free,
+                                 plan_total, spread_free_concession)
 
 
 def test_parse_pay_terms():
@@ -37,3 +38,23 @@ def test_plan_periods_contiguous():
     assert len(p) == 12
     for a, b in zip(p, p[1:]):
         assert (b["period_from"] - a["period_to"]).days == 1
+
+
+def test_free_period_zero_and_spread_modes():
+    from domain.rent_engine import calc_quote
+
+    start, end = date(2025, 2, 25), date(2028, 2, 28)
+    fs, fe = date(2025, 2, 26), date(2025, 2, 28)
+    q = calc_quote(168, "2.5", start, end, free_start=fs, free_end=fe)
+    target = q.rent_receivable - q.free_rent_amount
+
+    rates = daily_rates("2.5", start, end)
+    zero = periods_with_zero_free(168, rates, start, end, 3, fs, fe)
+    free_rows = [p for p in zero if p["amount"] == 0]
+    assert free_rows[0]["period_from"] == fs and free_rows[0]["period_to"] == fe
+    assert abs(plan_total(zero) - target) <= D("0.12")
+
+    base = generate_plan(168, "2.5", start, end, "押三付三", start_date=start, clamp_start=False)
+    spread = spread_free_concession(base, q.free_rent_amount)
+    assert all(p["amount"] > 0 for p in spread)
+    assert abs(plan_total(spread) - target) <= D("0.12")

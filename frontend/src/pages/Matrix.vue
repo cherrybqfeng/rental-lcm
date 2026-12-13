@@ -149,7 +149,7 @@ async function split(u: Any) {
                   <span class="dt">承租人</span><span class="dv">{{ picked.tenant }}</span><span></span>
                   <span class="dt">合同号</span><span class="dv mono"><a class="link" @click="router.push({ name: 'contract-detail', params: { no: picked.contract_no } })">{{ picked.contract_no }}</a></span><span></span>
                   <span class="dt">租期</span><span class="dv mono">{{ picked.rent_start }} ~ {{ picked.end_date }}</span><span></span>
-                  <span class="dt">月租金</span><span class="dv mono">{{ fmtMoney(picked.monthly_rent) }}</span><span></span>
+                  <span class="dt">月租金（不含税）</span><span class="dv mono">{{ fmtMoney(picked.monthly_rent) }}</span><span></span>
                 </div></template>
               <template v-else><h3>当前无合同</h3><div style="font-size:12.5px;color:#5b6673;line-height:2">当前无在租合同，可安排招商带看。</div></template>
             </div>

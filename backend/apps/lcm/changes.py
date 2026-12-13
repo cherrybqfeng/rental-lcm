@@ -11,9 +11,12 @@ from django.utils import timezone
 
 from apps.core.errors import Conflict, Invalid
 from domain.money import D, q2, q4
-from domain.plan_engine import daily_rates, parse_pay_terms, period_amount, periods_between, plan_total
+from domain.plan_engine import (daily_rates, parse_pay_terms, period_amount, periods_between,
+                                 periods_with_zero_free, plan_total)
 from domain.rent_engine import add_months
 
+from .billing import create_tax_bill, rent_bill_no, sync_tax_bill, void_tax_bills
+from .constants import CATS
 from .models import Change, Contract, ContractUnit, Receivable, Tenant
 
 TYPES = ("租金", "租期", "付款", "用途", "面积", "主体")
@@ -54,8 +57,10 @@ def build_before_after(c: Contract, type_: str, after: dict, effective_at: date 
     ba: dict = {}
     if type_ in ("租金", "付款", "面积") and effective_at is None:
         raise Invalid("该类变更须填写生效日", [{"field": "effective_at", "reason": "必填"}])
-    if effective_at and not (c.rent_start <= effective_at <= c.end_date):
-        raise Invalid("生效日须在合同租期内", [{"field": "effective_at", "reason": f"{c.rent_start} ~ {c.end_date}"}])
+    # 租期口径已改为「生效日 ~ 到期日」（含免租期），变更生效日下限同步取生效日
+    floor = c.effective_date or c.rent_start
+    if effective_at and not (floor <= effective_at <= c.end_date):
+        raise Invalid("生效日须在合同租期内", [{"field": "effective_at", "reason": f"{floor} ~ {c.end_date}"}])
     if type_ == "租金":
         rent = _num(after.get("monthly_rent"), "新月租金", D("0.01"))
         price = q4(rent * 12 / 365 / c.area)
@@ -121,10 +126,6 @@ def _sum_plan(c: Contract):
     c.save(update_fields=["plan_total"])
 
 
-def _bill_no(c: Contract, p: dict) -> str:
-    return f"BL-{p['period_from']:%Y%m}-{c.id:04d}{p['seq']:02d}"
-
-
 def _compose(area, old_rates, new_rates, eff: date, pf: date, pt: date, new_area=None) -> Decimal:
     """生效日前按旧日租金（旧面积）、生效日起按新日租金（新面积）。"""
     amt = D(0)
@@ -143,15 +144,17 @@ def apply_change(ch: Change, actor: str) -> dict:
         raise Conflict(f"合同当前为「{c.lc}」，变更无法生效")
     ba, eff = ch.before_after, ch.effective_at
     bills = list(c.receivables.select_for_update().filter(void=False).order_by("seq"))
+    rent_bills = [b for b in bills if b.cat == "房租"]
     summary: dict = {"repriced": 0, "voided": 0, "added": 0}
     _, cycle = parse_pay_terms(c.pay_terms)
-    old_rates = daily_rates(c.price_day, c.rent_start, c.end_date, c.escalation_rate, c.escalation_cap, c.escalation_base)
+    rate_start = c.effective_date or c.rent_start
+    old_rates = daily_rates(c.price_day, rate_start, c.end_date, c.escalation_rate, c.escalation_cap, c.escalation_base)
 
     if ch.type == "租金":
         new_price = D(str(ba["price_day"]["after"]))
         esc = D(str(ba["escalation_rate"]["after"])) if "escalation_rate" in ba else c.escalation_rate
         new_rates = daily_rates(new_price, eff, c.end_date, esc, None, c.escalation_base)
-        for b in bills:
+        for b in rent_bills:
             if b.period_to < eff:
                 continue
             if b.received > 0:
@@ -159,12 +162,13 @@ def apply_change(ch: Change, actor: str) -> dict:
                 continue
             b.amount = _compose(c.area, old_rates, new_rates, eff, b.period_from, b.period_to)
             b.save(update_fields=["amount"])
+            sync_tax_bill(b)
             summary["repriced"] += 1
         c.monthly_rent, c.price_day, c.escalation_rate = D(str(ba["monthly_rent"]["after"])), new_price, esc
         c.ner = c.concession_rate = None  # 优惠口径随租金变化，须重新测算
     elif ch.type == "面积":
         new_area = D(str(ba["area"]["after"]))
-        for b in bills:
+        for b in rent_bills:
             if b.period_to < eff:
                 continue
             if b.received > 0:
@@ -172,6 +176,7 @@ def apply_change(ch: Change, actor: str) -> dict:
                 continue
             b.amount = _compose(c.area, old_rates, old_rates, eff, b.period_from, b.period_to, new_area)
             b.save(update_fields=["amount"])
+            sync_tax_bill(b)
             summary["repriced"] += 1
         pu = _primary_unit(c)
         if pu is not None:
@@ -185,20 +190,25 @@ def apply_change(ch: Change, actor: str) -> dict:
         c.tenant = Tenant.objects.get(tenant_id=ba["tenant_id"]["after"])
     elif ch.type == "租期":
         new_end = date.fromisoformat(ba["end_date"]["after"])
-        rates = daily_rates(c.price_day, c.rent_start, new_end, c.escalation_rate, c.escalation_cap, c.escalation_base)
+        rates = daily_rates(c.price_day, rate_start, new_end, c.escalation_rate, c.escalation_cap, c.escalation_base)
         if new_end > c.end_date:
-            last = max((b.period_to for b in bills), default=c.rent_start - timedelta(days=1))
+            last = max((b.period_to for b in rent_bills), default=c.rent_start - timedelta(days=1))
             if last < new_end:
                 seq0 = (max((b.seq for b in bills), default=0)) + 1
                 for p in periods_between(c.area, rates, last + timedelta(days=1), new_end, cycle, seq0):
-                    Receivable.objects.create(bill_no=_bill_no(c, p), contract=c, seq=p["seq"], period_from=p["period_from"], period_to=p["period_to"],
-                                              due_date=p["due_date"], amount=p["amount"], tax_point=c.tax_point, account_tail=c.account_tail)
+                    rent = Receivable.objects.create(
+                        bill_no=rent_bill_no(c.id, p["period_from"], p["seq"]), contract=c, seq=p["seq"],
+                        period_from=p["period_from"], period_to=p["period_to"], due_date=p["due_date"],
+                        amount=p["amount"], tax_point=c.tax_point, account_tail=c.account_tail,
+                        entity_name=c.entity_name, entity_credit_code=c.entity.credit_code if c.entity_id else "")
+                    create_tax_bill(rent)
                     summary["added"] += 1
         else:
-            for b in bills:
+            for b in rent_bills:
                 if b.period_from > new_end:
                     if b.received > 0:
                         raise Conflict(f"期次 {b.bill_no} 已有核销，不能缩短租期")
+                    void_tax_bills(b)
                     b.void = True
                     b.save(update_fields=["void"])
                     summary["voided"] += 1
@@ -208,24 +218,31 @@ def apply_change(ch: Change, actor: str) -> dict:
                     b.period_to = new_end
                     b.amount = q2(period_amount(c.area, rates, b.period_from, new_end))
                     b.save(update_fields=["period_to", "amount"])
+                    sync_tax_bill(b)
                     summary["repriced"] += 1
         c.end_date = new_end
     elif ch.type == "付款":
         terms = ba["pay_terms"]["after"]
         _, new_cycle = parse_pay_terms(terms)
-        tail = [b for b in bills if b.period_from >= eff]
+        tail = [b for b in rent_bills if b.period_from >= eff]
         if any(b.received > 0 for b in tail):
             raise Conflict("生效日之后已有核销，无法重排付款方式")
-        keep = [b for b in bills if b.period_from < eff]
+        keep = [b for b in rent_bills if b.period_from < eff]
         for b in tail:
+            void_tax_bills(b)
             b.void = True
             b.save(update_fields=["void"])
             summary["voided"] += 1
         start = (max((b.period_to for b in keep), default=c.rent_start - timedelta(days=1))) + timedelta(days=1)
         seq0 = (max((b.seq for b in bills), default=0)) + 1
-        for p in periods_between(c.area, old_rates, start, c.end_date, new_cycle, seq0):
-            Receivable.objects.create(bill_no=_bill_no(c, p), contract=c, seq=p["seq"], period_from=p["period_from"], period_to=p["period_to"],
-                                      due_date=p["due_date"], amount=p["amount"], tax_point=c.tax_point, account_tail=c.account_tail)
+        for p in periods_with_zero_free(c.area, old_rates, start, c.end_date, new_cycle,
+                                        c.free_start, c.free_end, seq0):
+            rent = Receivable.objects.create(
+                bill_no=rent_bill_no(c.id, p["period_from"], p["seq"]), contract=c, seq=p["seq"],
+                period_from=p["period_from"], period_to=p["period_to"], due_date=p["due_date"],
+                amount=p["amount"], tax_point=c.tax_point, account_tail=c.account_tail,
+                entity_name=c.entity_name, entity_credit_code=c.entity.credit_code if c.entity_id else "")
+            create_tax_bill(rent)
             summary["added"] += 1
         c.pay_terms = terms
     else:
@@ -251,7 +268,7 @@ def apply_due_changes(today: date | None = None, actor: str = "系统") -> list[
 
 
 def edit_bill(b: Receivable, body: dict) -> dict:
-    """未核销期次的逐期编辑：应付日 / 金额 / 宽限天数。返回前后值。
+    """未核销期次的逐期编辑：应付日 / 金额 / 宽限天数 / 收款科目。返回前后值。
     scope='this' - 仅修改当前期次（默认）
     scope='subsequent' - 修改当前期次及后续所有帐期
     """
@@ -291,6 +308,8 @@ def edit_bill(b: Receivable, body: dict) -> dict:
                     cur = add_months(cur, cycle)
                     r.due_date = cur
                     r.save(update_fields=["due_date"])
+                    if r.cat == "房租":
+                        sync_tax_bill(r)
                     cascade_count += 1
                 except Exception as e:
                     cascade_errors.append({"seq": r.seq, "bill_no": r.bill_no, "error": str(e)})
@@ -299,6 +318,13 @@ def edit_bill(b: Receivable, body: dict) -> dict:
         amt = q2(_num(body["amount"], "应收金额", D("0.01")))
         before["amount"], after["amount"] = float(b.amount), float(amt)
         b.amount = amt
+
+    if "cat" in body:
+        cat = str(body["cat"] or "").strip()
+        if cat not in CATS:
+            raise Invalid(f"收款科目须为：{' / '.join(CATS)}")
+        before["cat"], after["cat"] = b.cat, cat
+        b.cat = cat
 
     if "grace_days" in body:
         g = int(_num(body["grace_days"], "宽限天数", D(0), D(60)))
@@ -321,11 +347,18 @@ def edit_bill(b: Receivable, body: dict) -> dict:
                 )
                 for r in subsequent:
                     cascade_errors.append({"seq": r.seq, "bill_no": r.bill_no, "error": str(e)})
+            for r in Receivable.objects.filter(contract=contract, void=False, seq__gt=b.seq,
+                                               received=0, cat="房租"):
+                sync_tax_bill(r)
 
     if not after:
-        raise Invalid("没有要修改的字段（应付日 / 金额 / 宽限天数）")
+        raise Invalid("没有要修改的字段（应付日 / 金额 / 宽限天数 / 收款科目）")
 
     b.save()
+    if b.cat == "房租":
+        sync_tax_bill(b)
+    elif "cat" in body and before.get("cat") == "房租":
+        void_tax_bills(b)
     return {
         "before": before,
         "after": after,
@@ -366,6 +399,8 @@ def retry_cascade_edit(b: Receivable, failed_bills: list[dict]) -> dict:
             cur = add_months(cur, cycle)
             r.due_date = cur
             r.save(update_fields=["due_date"])
+            if r.cat == "房租":
+                sync_tax_bill(r)
             cascade_count += 1
         except Exception as e:
             still_failed.append({"seq": r.seq, "bill_no": r.bill_no, "error": str(e)})

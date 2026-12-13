@@ -63,7 +63,7 @@ async function settle() {
   const e = current.value; if (!e) return
   const r = await formAction({ title: `费用测算 ${e.no}`, sub: '只测算不保存', submit: '测算', fields: [
     { key: 'acceptance_date', label: '验收完成日', type: 'date', required: true, value: todayLocal() },
-    { key: 'utilities', label: '水电等待结算费用（元）', type: 'number', min: 0, value: '0' },
+    { key: 'utilities', label: '水电等待结算费用（元，不含税）', type: 'number', min: 0, value: '0' },
     { key: 'overdue_days', label: '逾期未交还天数', type: 'number', min: 0, value: '0' }] },
     (v) => api(`/exits/${enc(e.no)}/settlement`, { method: 'POST', body: { utilities: Number(v.utilities) || 0, overdue_days: Math.trunc(Number(v.overdue_days)) || 0, acceptance_date: v.acceptance_date } }))
   if (r) toast(settlementText(r) + (r.refund_due_date ? `；退还截止 ${r.refund_due_date}` : ''), 9000)
@@ -73,7 +73,7 @@ async function deposit() {
   const ok = await formAction({ title: `押金结算 ${e.no}`, sub: '扣项须逐项有依据（账单号 / 照片编号）', submit: '确认结算', fields: [
     { key: 'acceptance_date', label: '验收完成日', type: 'date', required: true, value: todayLocal() }],
     rows: { key: 'deduct_items', title: '押金扣项（可不填）', requiredWhenUsed: ['item', 'amount', 'basis'], hint: '每一行的「项目、金额、依据」须填全；没有扣项则留空。', columns: [
-      { key: 'item', label: '项目', placeholder: '如 清洁费' }, { key: 'amount', label: '金额（元）', type: 'number', min: 0 }, { key: 'basis', label: '依据', placeholder: '账单号 / 照片编号' }] } },
+      { key: 'item', label: '项目', placeholder: '如 清洁费' }, { key: 'amount', label: '金额（元，不含税）', type: 'number', min: 0 }, { key: 'basis', label: '依据', placeholder: '账单号 / 照片编号' }] } },
     (v) => api(`/exits/${enc(e.no)}/deposit-settlement`, { method: 'POST', body: { acceptance_date: v.acceptance_date, deduct_items: (v.deduct_items as Any[]).map((r) => ({ item: r.item, amount: Number(r.amount), basis: r.basis })) } }), '押金已结算')
   if (ok !== undefined) await reload()
 }

@@ -30,13 +30,13 @@ const pager = usePager(shown, 15)
 const canAct = computed(() => can('receivable.manage', 'full'))
 const accrued = computed(() => items.value.filter((c) => c.status !== '作废').reduce((a, c) => a + c.amount, 0))
 const unpaid = computed(() => items.value.filter((c) => c.status !== '作废').reduce((a, c) => a + c.outstanding, 0))
-const basisText = (c: Any) => (c.fee_type === '中介费' ? `月租金 × ${c.months ?? '—'}` : `${c.basis} × ${c.days ?? '—'} 天`)
+const basisText = (c: Any) => (c.fee_type === '中介费' ? `月租金（不含税）× ${c.months ?? '—'}` : `${c.basis}（不含税）× ${c.days ?? '—'} 天`)
 const act = (c: Any) => (c.status === '待确认' ? 'confirm' : ['待结算', '部分'].includes(c.status) ? 'settle' : null)
 
 async function doAct(c: Any, a: 'confirm' | 'settle') {
   if (a === 'confirm') { if (await run(() => api(`/commissions/${encodeURIComponent(c.settle_no)}/confirm`, { method: 'POST', body: {} }), '已确认计提')) await reload(); return }
   const ok = await formAction({ title: `结算 ${c.settle_no}`, sub: `应付 ${fmtMoney(c.amount)} · 已付 ${fmtMoney(c.paid)} · 未付 ${fmtMoney(c.outstanding)}`, submit: '记录结算', fields: [
-    { key: 'amount', label: '本次结算金额（元）', type: 'number', required: true, min: 0, value: c.outstanding.toFixed(2) },
+    { key: 'amount', label: '本次结算金额（元，不含税）', type: 'number', required: true, min: 0, value: c.outstanding.toFixed(2) },
     { key: 'voucher', label: '凭证号', placeholder: '付款凭证 / 流水号' }] },
     (v) => api(`/commissions/${encodeURIComponent(c.settle_no)}/settle`, { method: 'POST', body: { amount: Number(v.amount), voucher: v.voucher } }), '已记录结算')
   if (ok) await reload()
@@ -58,7 +58,7 @@ async function create() {
   if (ok) await reload()
 }
 function exportCsv() {
-  downloadBlob(`佣金计提-${todayLocal()}.csv`, toCsv(['计提单', '合同', '渠道', '费种', '基数', '金额', '已付', '未付', '状态'],
+  downloadBlob(`佣金计提-${todayLocal()}.csv`, toCsv(['计提单', '合同', '渠道', '费种', '基数（不含税）', '金额（不含税）', '已付（不含税）', '未付（不含税）', '状态'],
     shown.value.map((c) => [c.settle_no, c.contract_id, name(c.agent_id), c.fee_type, basisText(c), c.amount, c.paid, c.outstanding, c.status])))
 }
 </script>
@@ -66,7 +66,7 @@ function exportCsv() {
 <template>
   <div class="main">
     <div class="pagehead">
-      <div><h1>佣金计提</h1><div class="sub">一单一费、独立出单、不与租金账单混编 ｜ 累计计提 {{ fmtMoney(accrued) }} · 待支付 {{ fmtMoney(unpaid) }}</div></div>
+      <div><h1>佣金计提</h1><div class="sub">一单一费、独立出单、不与租金账单混编 ｜ 金额均为不含税 ｜ 累计计提 {{ fmtMoney(accrued) }} · 待支付 {{ fmtMoney(unpaid) }}</div></div>
       <div class="acts">
         <button class="btn btn-o" :disabled="!shown.length" @click="exportCsv">导出 CSV</button>
         <template v-if="canAct"><button class="btn btn-o" @click="create">＋ 新建计提</button><button class="btn btn-p" @click="confirmAll">批量确认计提</button></template>
@@ -82,7 +82,7 @@ function exportCsv() {
       </div>
       <div class="card t">
         <table class="tb">
-          <thead><tr><th>计提单</th><th>合同</th><th>渠道 / 中介</th><th>费种</th><th>基数</th><th class="num">金额</th><th class="num">未付</th><th>状态</th><th>操作</th></tr></thead>
+          <thead><tr><th>计提单</th><th>合同</th><th>渠道 / 中介</th><th>费种</th><th>基数（不含税）</th><th class="num">金额（不含税）</th><th class="num">未付（不含税）</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="c in pager.slice.value" :key="c.settle_no">
               <td class="mono">{{ c.settle_no }}</td>

@@ -34,10 +34,10 @@ describe('登录守卫与外壳', () => {
   })
 
   it('已登录：侧栏按权限显示入口；未读提醒角标', async () => {
-    mockApi({ ...common, 'GET /auth/me': () => ME(['contract.view:full', 'unit.view:read']) })
+    mockApi({ ...common, 'GET /auth/me': () => ME(['contract.view:full', 'unit.view:read', 'master.manage:read']) })
     const { w } = await mountApp('/')
     const labels = w.findAll('#mainNav a.nav').map((a) => a.text().replace(/\d+$/, ''))
-    expect(labels).toEqual(['概览', '合同', '房源', '客户', '提醒'])
+    expect(labels).toEqual(['概览', '合同', '房源', '客户', '提醒', '基础数据'])
     expect(w.find('#mainNav .bdg').text()).toBe('3')
     expect(w.find('.me .who').text()).toContain('张财务')
   })
@@ -222,6 +222,39 @@ describe('应收台账与登记收款', () => {
     expect(posts[0].headers['Idempotency-Key']).not.toBe(posts[1].headers['Idempotency-Key'])
     expect(dialog.toast).toContain('已登记 ¥150.00')
   })
+
+  it('KPI 卡片标注筛选内容，并随筛选联动', async () => {
+    const items = [bill('L', '2026-08-05', 100), bill('E', '2026-05-05', 100), bill('P', '2026-02-05', 0)]
+    mockApi({ ...common, 'GET /receivables': () => ({ items, total: 3, totals: {} }) })
+    const { w } = await mountApp('/ledger')
+    const kpis = () => w.findAll('.kpi .lf').map((e) => e.text())
+    // 无筛选：4 张卡片均显示「全部账单」
+    expect(kpis()).toEqual(['全部账单', '全部账单', '全部账单', '全部账单'])
+
+    const sels = w.findAll('.filters select')
+    expect(sels.length).toBe(6)
+    await sels[0].setValue('2026')   // 年度
+    await sels[1].setValue('08')     // 月份
+    await sels[3].setValue('overdue')// 状态
+    await settle()
+    // 每张卡片都标注生效的筛选项
+    expect(kpis().every((t) => t.startsWith('筛选：') && t.includes('2026 年') && t.includes('08 月') && t.includes('逾期'))).toBe(true)
+    // KPI 数值同步联动：只剩 8 月那张逾期账单，应收 ¥100.00
+    expect(w.findAll('.kpi .v').map((e) => e.text())[0]).toBe('¥100.00')
+
+    // 追加科目与搜索关键词，摘要继续叠加
+    await sels[2].setValue('房租')
+    await w.find('.filters input').setValue('甲')
+    await settle()
+    expect(kpis()[0]).toContain('房租')
+    expect(kpis()[0]).toContain('甲')
+
+    // 清空筛选恢复「全部账单」
+    for (const s of w.findAll('.filters select')) await s.setValue('')
+    await w.find('.filters input').setValue('')
+    await settle()
+    expect(kpis()).toEqual(['全部账单', '全部账单', '全部账单', '全部账单'])
+  })
 })
 
 describe('退租管理', () => {
@@ -294,8 +327,10 @@ describe('系统管理 · 权限矩阵', () => {
       'GET /admin/roles/1/permissions': () => perms('read'), 'GET /admin/roles/5/permissions': () => perms('full'),
       'GET /admin/audit-logs': () => ({ items: [], total: 0 }), 'PUT /admin/roles/*': () => ({}) })
     const { w } = await mountApp('/admin')
+    expect(w.findAll('.tabs .t').map((t) => t.text())).not.toContain('字典')
     await w.findAll('.tabs .t').find((t) => t.text() === '角色与权限')!.trigger('click')
     const cell = w.findAll('.perm-cell')[0]
+
     expect(cell.text()).toBe('○')
     await cell.trigger('click')
     expect(cell.text()).toBe('●')
@@ -310,6 +345,148 @@ describe('系统管理 · 权限矩阵', () => {
     await host.find('input').setValue('需新建合同')
     await host.find('.btn-p').trigger('click'); await settle()
     expect(calls.find((c) => c.method === 'PUT')).toMatchObject({ path: '/admin/roles/1/permissions', body: { items: [{ code: 'contract.view', level: 'full' }], reason: '需新建合同' } })
+  })
+
+  it('权限矩阵包含基础数据权限项，可按角色授权', async () => {
+    const roles = [{ role_id: 1, name: '决策人', is_system: false, description: '', member_count: 0 }]
+    const perms = () => ({ items: [
+      { code: 'contract.view', name: '合同 · 查看', level: 'full', need_2fa: false, sensitive: false },
+      { code: 'master.manage', name: '基础数据 · 查看 / 维护', level: 'none', need_2fa: true, sensitive: true },
+    ] })
+    const calls = mockApi({ ...common, 'GET /auth/me': () => ME(['user.view:full', 'role.manage:full']),
+      'GET /admin/users': () => ({ items: [], total: 0 }), 'GET /admin/roles': () => ({ items: roles }),
+      'GET /admin/roles/1/permissions': perms, 'GET /admin/audit-logs': () => ({ items: [], total: 0 }),
+      'PUT /admin/roles/*': () => ({}) })
+    const { w } = await mountApp('/admin')
+    await w.findAll('.tabs .t').find((t) => t.text() === '角色与权限')!.trigger('click')
+
+    const row = w.findAll('tbody tr').find((tr) => tr.text().includes('master.manage'))!
+    expect(row.text()).toContain('基础数据 · 查看 / 维护')
+    const cell = row.findAll('.perm-cell')[0]
+    expect(cell.text()).toBe('—')
+    await cell.trigger('click'); await settle()
+    await w.findAll('.btn-p').find((b) => b.text() === '保存变更')!.trigger('click'); await settle()
+    expect(dialog.form!.spec.fields[0]).toMatchObject({ key: 'reason', required: true })
+    const host = mount(DialogHost, { attachTo: document.body }); await settle()
+    await host.find('input').setValue('决策人只读基础数据')
+    await host.find('.btn-p').trigger('click'); await settle()
+    expect(calls.find((c) => c.method === 'PUT')).toMatchObject({
+      path: '/admin/roles/1/permissions',
+      body: { items: [{ code: 'master.manage', level: 'read' }], reason: '决策人只读基础数据' },
+    })
+  })
+
+  it('系统管理员可新增 / 编辑 / 删除角色，内置角色不可删除', async () => {
+    const roles = [{ role_id: 1, name: '决策人', is_system: false, description: '', max_data_scope: '本部门', member_count: 0 }, { role_id: 5, name: '系统管理员', is_system: true, description: '', max_data_scope: '全部', member_count: 1 }]
+    const perms = () => ({ items: [{ code: 'contract.view', name: '合同 · 查看', level: 'read', need_2fa: false, sensitive: false }] })
+    const calls = mockApi({ ...common, 'GET /auth/me': () => ME(['user.view:full', 'role.manage:full']),
+      'GET /admin/users': () => ({ items: [], total: 0 }), 'GET /admin/roles': () => ({ items: roles }),
+      'GET /admin/roles/1/permissions': perms, 'GET /admin/roles/5/permissions': perms,
+      'GET /admin/audit-logs': () => ({ items: [], total: 0 }),
+      'POST /admin/roles': () => ({ role_id: 9, name: '新角色', member_count: 0 }),
+      'PUT /admin/roles/*': () => ({}), 'DELETE /admin/roles/*': () => undefined })
+    const { w } = await mountApp('/admin')
+    await w.findAll('.tabs .t').find((t) => t.text() === '角色与权限')!.trigger('click')
+
+    const cards = w.findAll('.rc')
+    expect(cards.length).toBe(2)
+    const sysCard = cards[1]
+    expect(sysCard.findAll('button').find((b) => b.text() === '删除')!.attributes('disabled')).toBeDefined()
+    expect(cards[0].findAll('button').find((b) => b.text() === '删除')!.attributes('disabled')).toBeUndefined()
+
+    const host = () => w.findComponent(DialogHost)
+
+    await w.findAll('.btn').find((b) => b.text() === '＋ 新增角色')!.trigger('click')
+    await settle()
+    const inputs = host().findAll('input')
+    await inputs[0].setValue('资产运营')
+    await inputs[inputs.length - 1].setValue('新增角色')
+    await host().find('select').setValue('本部门')
+    await host().find('.btn-p').trigger('click'); await settle()
+    expect(calls.find((c) => c.method === 'POST' && c.path === '/admin/roles')!.body).toMatchObject({ name: '资产运营', reason: '新增角色' })
+
+    const cards2 = w.findAll('.rc')
+    await cards2[0].findAll('button').find((b) => b.text() === '编辑')!.trigger('click')
+    await settle()
+    expect(host().findAll('input')[0].attributes('disabled')).toBeUndefined()
+    const editInputs = host().findAll('input')
+    await editInputs[editInputs.length - 1].setValue('改名')
+    await host().find('.btn-p').trigger('click'); await settle()
+    expect(calls.find((c) => c.method === 'PUT' && c.path === '/admin/roles/1')!.body).toMatchObject({ reason: '改名' })
+
+    const cards3 = w.findAll('.rc')
+    await cards3[0].findAll('button').find((b) => b.text() === '删除')!.trigger('click')
+    await settle()
+    await host().find('input').setValue('清理角色')
+    await host().find('.btn-w').trigger('click'); await settle()
+    expect(calls.find((c) => c.method === 'DELETE' && c.path === '/admin/roles/1')!.body).toMatchObject({ reason: '清理角色' })
+  })
+})
+
+describe('新建合同向导', () => {
+  const billingMocks = {
+    'GET /entities': () => ({ items: [{ id: 1, legal_entity: '星辰置业', credit_code: '91310000MA1K88888X', tax_point: 6, is_valid: true }] }),
+    'GET /bank-accounts': () => ({ items: [{ id: 1, entity_id: 1, bank: '招商银行', account_no: '**** 0801', account_tail: '0801', is_default: true, is_valid: true }] }),
+    'GET /tax-rates': () => ({ items: [{ id: 1, label: '增值税 6%', rate: 6, is_valid: true }] }),
+  }
+  const wizardMocks = { ...common, ...billingMocks, 'GET /tenants': () => ({ items: [] }), 'GET /pay-terms': () => ({ items: [] }) }
+
+  it('第 1 步合作主体：主体 / 账号 / 税率 / 是否开票，并带出默认值', async () => {
+    mockApi(wizardMocks)
+    const { w } = await mountApp('/contracts/new')
+    expect(w.findAll('.steps .st')[0].text()).toContain('合作主体')
+    const text = w.text()
+    expect(text).toContain('第 1 步 · 合作主体')
+    for (const label of ['合作主体', '收款账号', '适用税率', '是否开票']) expect(text).toContain(label)
+    const selects = w.find('.f-grid').findAll('select')
+    expect(selects.length).toBeGreaterThanOrEqual(4)
+    expect((selects[0].element as HTMLSelectElement).value).toBe('1')
+    expect((selects[1].element as HTMLSelectElement).value).toBe('1')
+    expect((selects[2].element as HTMLSelectElement).value).toBe('1')
+    expect((selects[3].element as HTMLSelectElement).value).toBe('true')
+    // 不开票 → 适用税率固定 0%，税率选择框禁用
+    await selects[3].setValue('false'); await settle()
+    const rateSel = w.find('.f-grid').findAll('select')[2]
+    expect((rateSel.element as HTMLSelectElement).disabled).toBe(true)
+    expect(w.find('.f-grid').findAll('select')[2].text()).toContain('0%（不开票）')
+  })
+
+  it('第 4 步为租期，拆分为租期与物业两块', async () => {
+    mockApi(wizardMocks)
+    const { w } = await mountApp('/contracts/new')
+    expect(w.findAll('.steps .st')[3].text()).toContain('租期')
+    await w.findAll('.steps .st')[3].trigger('click'); await settle()
+    const text = w.text()
+    expect(text).toContain('第 4 步 · 租期')
+    expect(text).toContain('免租性质 / 追回口径')
+    expect(text).toContain('物业')
+    expect(text).toContain('起算日（默认 = 租期生效日）')
+    expect(text).toContain('到期日（默认 = 租期到期日）')
+    // 物业起算日默认跟随租期生效日
+    await w.findAll('input[type=date]')[1].setValue('2026-05-01')
+    await settle()
+    expect((w.findAll('input[type=date]')[10].element as HTMLInputElement).value).toBe('2026-05-01')
+  })
+
+  it('第 5 步租金与优惠：拆为租金 / 物业费 / 优惠方式三块', async () => {
+    mockApi(wizardMocks)
+    const { w } = await mountApp('/contracts/new')
+    expect(w.findAll('.steps .st')[4].text()).toContain('租金与优惠')
+    await w.findAll('.steps .st')[4].trigger('click'); await settle()
+    const text = w.text()
+    expect(text).toContain('第 5 步 · 租金与优惠')
+    for (const label of ['租金', '物业费', '优惠方式']) expect(text).toContain(label)
+    for (const label of ['季度租金（元/季，不含税）', '计租面积（㎡）', '每年递增（%）', '递增基数', '付款方式 / 押金',
+      '物业单价（元/㎡·月，不含税）', '计算面积（㎡）', '月物业费（不含税，自动计算）', '同计租面积']) expect(text).toContain(label)
+    expect(text).toContain('租金应收取第 4 步')
+    expect(text).toContain('实时测算')
+    expect(text).toContain('物业费与免租期会自动计入')
+    // 押金说明与标签同字号；「同计租面积」为账号档案「编辑」同款小链接
+    const depositHint = w.findAll('span').find((el) => el.text().startsWith('押金（不含税）='))!
+    expect(depositHint.attributes('style')).toContain('font-size: 11.5px')
+    const sameArea = w.findAll('.lnk').find((el) => el.text() === '同计租面积')!
+    expect(sameArea.attributes('style')).toContain('font-size: 12px')
+    expect(sameArea.attributes('style')).toContain('font-weight: 400')
   })
 })
 void flushPromises; void vi
