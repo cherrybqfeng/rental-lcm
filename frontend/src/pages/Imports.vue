@@ -14,10 +14,10 @@ import type { Any } from '../lib/forms'
 const route = useRoute()
 const router = useRouter()
 const SOURCES: Record<string, { name: string; hint: string; header: string[]; sample: string[] }> = {
-  contract_catalog: { name: '合同目录（存量合同）', hint: '每行一份合同；多个房号用「、」分隔，面积按房号平均分摊；房号格式 楼|幢|房号，如 3|A|1203。',
+  contract_catalog: { name: '租赁合同目录（存量合同）', hint: '每行一份合同；多个房号用「、」分隔，面积按房号平均分摊；房号格式 楼|幢|房号，如 3|A|1203。',
     header: ['合同号', '承租人', '房号', '面积', '月租金（不含税）', '起租日', '到期日', '状态', '签约日', '押金（不含税）', '备注'],
     sample: ['2024-001', '示例公司', '3|A|1203', '168', '12775', '2024-05-01', '2027-04-30', '在租', '2024-04-01', '38325', ''] },
-  ledger: { name: '应收台账（存量账单与收款）', hint: '每行一笔应收账单；填「已收」会同时生成核销记录。须先导入合同目录。',
+  ledger: { name: '应收台账（存量账单与收款）', hint: '每行一笔应收账单；填「已收」会同时生成核销记录。须先导入租赁合同目录。',
     header: ['合同号', '应付日', '应收（不含税）', '已收（不含税）', '科目', '期间起', '期间止', '收款日', '凭证号'],
     sample: ['2024-001', '2024-05-05', '38640', '38640', '房租', '2024-05-01', '2024-07-31', '2024-05-06', 'TF-20240506'] },
 }
@@ -172,7 +172,7 @@ const ST: Record<string, [string, string]> = { uploaded: ['已上传', 'b-gray']
         <table class="tb"><thead><tr><th>项目</th><th class="num">文件</th><th class="num">系统</th></tr></thead>
           <tbody><tr v-for="r in totalsRows(batch!.result.totals)" :key="r[0]"><td>{{ r[0] }}</td><td class="num mono">{{ r[1] }}</td><td class="num mono">{{ r[2] }}</td></tr></tbody></table>
         <div style="margin-top:14px;display:flex;gap:8px"><button class="btn btn-o" @click="again">再导入一个文件</button>
-          <button class="btn btn-p" @click="router.push({ name: batch!.source === 'ledger' ? 'ledger' : 'contracts' })">查看{{ batch!.source === 'ledger' ? '应收台账' : '合同目录' }}</button></div>
+          <button class="btn btn-p" @click="router.push({ name: batch!.source === 'ledger' ? 'ledger' : 'contracts' })">查看{{ batch!.source === 'ledger' ? '应收台账' : '租赁合同目录' }}</button></div>
       </div>
 
       <div class="card t" style="margin-top:14px">

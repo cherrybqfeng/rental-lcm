@@ -73,9 +73,14 @@ async function edit(t: Any) {
     { key: 'industry', label: '所属行业', value: t.industry ?? '' }, { key: 'legal_rep', label: '法定代表人', value: t.legal_rep ?? '' },
     { key: 'source_channel', label: '获客渠道', type: 'select', value: t.source_channel ?? '直客', options: SOURCES.map((x) => ({ value: x, label: x })) },
     { key: 'source_agent_id', label: '获客中介（渠道=中介时必选）', type: 'select', value: t.source_agent_id ?? '', options: sourceAgentOptions(), full: true },
-    { key: 'kyc_status', label: '准入结论', type: 'select', value: t.kyc_status, options: ['未查', '通过', '有条件通过', '拒绝'].map((x) => ({ value: x, label: x })) },
     { key: 'credit_level', label: '信用等级', type: 'select', value: t.credit_level, options: ['A', 'B', 'C'].map((x) => ({ value: x, label: x })) }] },
     (v) => api(`/tenants/${encodeURIComponent(t.tenant_id)}`, { method: 'PATCH', body: ensureSourceAgent(v) }), '已保存')
+  if (ok) await reload()
+}
+async function editKyc(t: Any) {
+  const ok = await formAction({ title: `准入结论 · ${t.name}`, titleNoWrap: true, sub: '未查 / 通过 / 有条件通过 / 拒绝；拒绝或未查将在签约时被拦截', submit: '保存',
+    fields: [{ key: 'kyc_status', label: '准入结论', type: 'select', required: true, value: t.kyc_status ?? '未查', options: ['未查', '通过', '有条件通过', '拒绝'].map((x) => ({ value: x, label: x })) }] },
+    (v) => api(`/tenants/${encodeURIComponent(t.tenant_id)}`, { method: 'PATCH', body: { kyc_status: v.kyc_status } }), '准入结论已更新')
   if (ok) await reload()
 }
 async function toggleBlack(t: Any) {
@@ -132,7 +137,7 @@ function exportCsv() {
         <div class="card">
           <template v-if="selected && detail">
             <h3>{{ selected.name }} <span class="badge b-info">{{ selected.credit_level }} 级</span></h3>
-            <div class="dl">
+            <div class="dl dl-fixed">
               <span class="dt">客户编号</span><span class="dv mono">{{ detail.tenant_id }}</span><span></span>
               <span class="dt">类型 / 证件</span><span class="dv mono">{{ detail.tenant_type }} · {{ detail.credit_code || detail.id_no || '—' }}</span><span></span>
               <span class="dt">法定代表人</span><span class="dv">{{ dash(detail.legal_rep) }}</span><span></span>
@@ -141,14 +146,14 @@ function exportCsv() {
               <span class="dt">获客渠道</span><span class="dv">{{ dash(detail.source_channel) }}<span v-if="detail.source_agent_name" class="mono" style="color:#8a96ad;font-size:11px"> · {{ detail.source_agent_name }}（{{ detail.source_agent_id }}）</span></span><span></span>
               <span class="dt">首次签约日</span><span class="dv mono">{{ dash(detail.first_sign_date) }}</span><span></span>
             </div>
-            <div v-if="canEdit" style="display:flex;gap:8px;margin-top:12px"><button class="btn btn-o btn-s" @click="edit(selected)">编辑</button><button class="btn btn-o btn-s" @click="toggleBlack(selected)">{{ selected.blacklist_flag ? '移出黑名单' : '加入黑名单' }}</button></div>
+            <div v-if="canEdit" style="display:flex;gap:8px;margin-top:12px"><button class="btn btn-o btn-s" @click="edit(selected)">编辑</button><button class="btn btn-o btn-s" @click="editKyc(selected)">准入结论</button><button class="btn btn-o btn-s" @click="toggleBlack(selected)">{{ selected.blacklist_flag ? '移出黑名单' : '加入黑名单' }}</button></div>
             <div style="border-top:1px dashed var(--line);margin:12px 0"></div>
             <h4 style="margin:0 0 6px">联系人</h4>
-            <table class="tb"><thead><tr><th>姓名</th><th>角色</th><th>电话</th></tr></thead>
+            <table class="tb tb-left"><thead><tr><th>姓名</th><th>角色</th><th>电话</th></tr></thead>
               <tbody><tr v-for="(ct, i) in detail.contacts" :key="i"><td>{{ ct.name }}</td><td>{{ ct.role }}</td><td class="mono">{{ ct.phone }}</td></tr>
                 <tr v-if="!detail.contacts.length"><td colspan="3" class="empty">{{ selected.contact ? `${selected.contact} ${selected.phone}` : '暂无联系人' }}</td></tr></tbody></table>
             <h4 style="margin:14px 0 6px">合同</h4>
-            <table class="tb"><thead><tr><th>合同号</th><th>房号</th><th class="num">月租金（不含税）</th><th>状态</th></tr></thead>
+            <table class="tb tb-left"><thead><tr><th>合同号</th><th>房号</th><th class="num">月租金（不含税）</th><th>状态</th></tr></thead>
               <tbody><tr v-for="c in contracts" :key="c.contract_no" class="row-click" @click="router.push({ name: 'contract-detail', params: { no: c.contract_no } })">
                 <td class="mono">{{ c.contract_no }}</td><td class="mono">{{ c.unit_summary }}</td><td class="num">{{ fmtMoney(c.monthly_rent) }}</td><td><span class="badge" :class="lcLabel(c.lc)[1]">{{ lcLabel(c.lc)[0] }}</span></td></tr>
                 <tr v-if="!contracts.length"><td colspan="4" class="empty">暂无合同</td></tr></tbody></table>
@@ -159,3 +164,15 @@ function exportCsv() {
     </template>
   </div>
 </template>
+
+<style scoped>
+/* 两栏按固定比例分配，禁止 fr 列被切换客户时的长内容撑开重算 */
+.grid2o{grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr)}
+/* 详情字段：固定列宽，值列可收缩且左对齐，切换客户不左右平移 */
+.dl-fixed{grid-template-columns:84px minmax(0,1fr) 72px}
+.dl-fixed .dv{min-width:0;overflow-wrap:anywhere}
+/* 详情卡片内的表格：固定布局 + 内容左对齐（含金额列） */
+.tb-left{table-layout:fixed}
+.tb-left th,.tb-left td{text-align:left;white-space:normal;overflow-wrap:anywhere}
+.tb-left .num{text-align:left}
+</style>

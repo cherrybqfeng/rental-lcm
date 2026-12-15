@@ -2,12 +2,10 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, apiBlob } from '../api/client'
-import PayDialog from '../components/PayDialog.vue'
 import { run, usePage } from '../composables/usePage'
 import { can } from '../stores/auth'
 import { confirmBox, formAction, openForm, toast } from '../stores/dialog'
 import { CATS, NEXT_LC, billStatus, dash, fmtArea, fmtMoney, fmtPct, lcLabel, REASON, todayLocal } from '../lib/format'
-import type { PayBill } from '../lib/payments'
 import { CHANGE_HELP, CHANGE_STATUS, CHANGE_TYPES, afterPayload, baLines, typeFields } from '../lib/changes'
 import type { Any, Field } from '../lib/forms'
 
@@ -24,9 +22,30 @@ const entities = ref<Any[]>([])
 const accounts = ref<Any[]>([])
 const rates = ref<Any[]>([])
 const tab = ref('basic')
-const payFor = ref<string | null | undefined>(undefined) // undefined=关闭；string=预选账单
-const payMode = ref<'full' | 'partial'>('partial')
-function openPay(billNo: string | null, mode: 'full' | 'partial') { payMode.value = mode; payFor.value = billNo }
+
+// 收款计划明细：只读展示单期账单的关键口径与状态
+function openBillDetail(b: Any) {
+  const idx = plan.value.items.findIndex((x) => x.bill_no === b.bill_no) + 1
+  void openForm({
+    title: `收款计划明细 · 第 ${idx} 期`,
+    sub: b.bill_no,
+    submit: '关闭',
+    wide: true,
+    fields: [
+      { key: 'cat', label: '收款科目', value: dash(b.cat), disabled: true },
+      { key: 'period', label: '账期', value: b.cat === '押金' ? '—' : `${b.period_from ?? ''} ~ ${b.period_to ?? ''}`, disabled: true, full: true },
+      { key: 'due_date', label: '应付日', value: b.due_date ?? '', disabled: true },
+      { key: 'grace_days', label: '宽限天数', value: String(b.grace_days ?? 0), disabled: true },
+      { key: 'amount', label: '应收（不含税）', value: fmtMoney(b.amount), disabled: true },
+      { key: 'received', label: '已收（不含税）', value: fmtMoney(b.received), disabled: true },
+      { key: 'outstanding', label: '未收（不含税）', value: fmtMoney(b.outstanding), disabled: true },
+      { key: 'tax_point', label: '税率（开票信息）', value: b.tax_point != null ? `${+(b.tax_point * 100).toFixed(2)}%` : '—', disabled: true },
+      { key: 'bill_status', label: '核销状态', value: billStatus(b)[0], disabled: true },
+      { key: 'overdue_days', label: '逾期天数', value: String(b.overdue_days ?? 0), disabled: true },
+    ],
+    onSubmit: async () => {},
+  })
+}
 const enc = encodeURIComponent(props.no)
 
 const { loading, denied, reload } = usePage(async () => {
@@ -52,10 +71,9 @@ const lc = computed(() => lcLabel(c.value?.lc ?? ''))
 const next = computed(() => (can('contract.create', 'full') ? NEXT_LC[c.value?.lc ?? ''] ?? [] : []))
 const canExit = computed(() => can('exit.manage', 'full') && ['leasing', 'expired'].includes(c.value?.lc))
 const canPlan = computed(() => can('plan.edit_unreconciled', 'full') && c.value && !['draft', 'pending_sign'].includes(c.value.lc) && !plan.value.items.some((b) => b.received > 0))
+const planReceived = computed(() => plan.value.items.reduce((a, b) => a + Number(b.received ?? 0), 0))
 const canEdit = computed(() => can('contract.create', 'full') && ['draft', 'pending_sign'].includes(c.value?.lc))
 const freeDays = computed(() => c.value?.free_start && c.value?.free_end ? Math.round((Date.parse(c.value.free_end) - Date.parse(c.value.free_start)) / 864e5) + 1 : 0)
-const payBills = computed<PayBill[]>(() => plan.value.items.map((b) => ({ ...b, contract_id: c.value!.contract_no, tenant: c.value!.tenant, cat: b.cat ?? '房租' }) as PayBill))
-
 async function transition(to: string, label: string) {
   if (!(await confirmBox(`确认「${label}」？`))) return
   // 待签约 → 已签约：非强校验，但提醒缺少签署版
@@ -211,74 +229,6 @@ async function reverseReceipt(r: Any) {
     (v) => api(`/receipts/${r.id}/reverse`, { method: 'POST', body: { reason: v.reason } }), '已红冲')
   if (ok) await loadTab()
 }
-async function editBill(b: Any) {
-  const idx = plan.value.items.findIndex((x) => x.bill_no === b.bill_no) + 1
-  const ok = await formAction({ title: `编辑收款计划 · 第 ${idx} 期`, sub: `${b.period_from} ~ ${b.period_to} · 仅未核销期次可改，前后值写入审计`, submit: '保存', fields: [
-    { key: 'scope', label: '适用范围', type: 'select', required: true, value: 'this', options: [
-      { value: 'this', label: '仅该帐期' },
-      { value: 'subsequent', label: '该帐期及后续所有帐期（根据付款频率重算应付日）' }
-    ]},
-    { key: 'amount', label: '应收金额（元，不含税）', type: 'number', required: true, min: 0, value:String(b.amount) },
-    { key: 'due_date', label: '应付日', type: 'date', required: true, value: b.due_date },
-    { key: 'grace_days', label: '宽限天数', type: 'number', min: 0, value: String(b.grace_days ?? 0) },
-    { key: 'cat', label: '收款科目', type: 'select', value: b.cat ?? '房租', options: CATS.map((x) => ({ value: x, label: x })) },
-    { key: 'reason', label: '修改原因', required: true, full: true, placeholder: '如：协商减免 / 开票调整' }] },
-    (v) => api(`/receivables/${encodeURIComponent(b.bill_no)}/edit`, { method: 'PATCH', body: {
-      amount: Number(v.amount),
-      due_date: v.due_date,
-      grace_days: Number(v.grace_days),
-      cat: v.cat,
-      scope: v.scope,
-      reason: v.reason
-    } }))
-  if (ok && ok !== true) {
-    let msg = '已保存'
-    let hasCascadeErrors = false
-    // Show plan total change if applicable
-    if (ok.plan_total_before != null && ok.plan_total !== ok.plan_total_before) {
-      msg += `；计划合计 ${fmtMoney(ok.plan_total_before)} → ${fmtMoney(ok.plan_total)}`
-    }
-    // Show cascade count if scope was 'subsequent'
-    if (ok.scope === 'subsequent') {
-      if (ok.cascade_count > 0) {
-        msg += `；级联更新了 ${ok.cascade_count} 期`
-      }
-      // Show cascade errors and retry button if any
-      if (ok.cascade_errors && ok.cascade_errors.length > 0) {
-        hasCascadeErrors = true
-        const count = ok.cascade_errors.length
-        const first = ok.cascade_errors[0]
-        msg += `；级联更新失败 ${count} 期（第 ${first.seq} 期：${first.error}）`
-      }
-    }
-    toast(msg, 6000)
-
-    // Show retry button for cascade errors
-    if (hasCascadeErrors && ok.cascade_errors && ok.cascade_errors.length > 0) {
-      if (await confirmBox(`级联更新失败 ${ok.cascade_errors.length} 期，是否重试失败的期次？`)) {
-        const retryOk = await run(() => api(`/receivables/${encodeURIComponent(b.bill_no)}/edit/retry`, {
-          method: 'POST',
-          body: { failed_bills: ok.cascade_errors }
-        }), '重试完成')
-        if (retryOk && retryOk !== true) {
-          let retryMsg = '重试完成'
-          if (retryOk.plan_total_before != null && retryOk.plan_total !== retryOk.plan_total_before) {
-            retryMsg += `；计划合计 ${fmtMoney(retryOk.plan_total_before)} → ${fmtMoney(retryOk.plan_total)}`
-          }
-          if (retryOk.cascade_count > 0) {
-            retryMsg += `；本次级联更新 ${retryOk.cascade_count} 期`
-          }
-          if (retryOk.cascade_errors && retryOk.cascade_errors.length > 0) {
-            retryMsg += `；仍有 ${retryOk.cascade_errors.length} 期失败，请检查数据后手动处理`
-          }
-          toast(retryMsg, 6000)
-        }
-      }
-    }
-    await reload()
-  }
-}
-
 async function addBill() {
   const ok = await formAction({ title: `添加科目账单 · ${props.no}`,
     sub: '手动新增一笔账单（如物业费 / 水电费 / 押金），计入收款计划合计；写入审计', submit: '添加', fields: [
@@ -348,7 +298,7 @@ async function download(d: Any) {
 
 <template>
   <div class="main">
-    <a class="back" @click="router.push({ name: 'contracts' })">← 返回合同目录</a>
+    <a class="back" @click="router.push({ name: 'contracts' })">← 返回租赁合同目录</a>
     <div v-if="denied" class="denied">当前角色无权查看该合同。</div>
     <div v-else-if="!c" class="empty">{{ loading ? '载入中…' : '合同不存在' }}</div>
     <template v-else>
@@ -396,6 +346,14 @@ async function download(d: Any) {
               <span class="dt">递增</span><span class="dv mono">{{ c.escalation ? `第 2 年起 ${+(c.escalation * 100).toFixed(2)}% · 基数=${dash(c.escalation_base)}` : '无' }}</span><span></span>
               <span class="dt">NER</span><span class="dv mono">{{ c.ner != null ? `¥${Number(c.ner).toFixed(2)} /㎡·天` : '—' }}</span>
               <span v-if="c.concession_rate != null" class="badge" :class="c.concession_rate > 0.08 ? 'b-warn' : 'b-ok'">让利 {{ fmtPct(c.concession_rate) }}</span><span v-else></span>
+            </div>
+            <div style="border-top:1px dashed var(--line);margin:12px 0"></div>
+            <div style="font-size:11.5px;color:#8a96ad;margin-bottom:6px;line-height:1.6">四级单价 · 分母面积：合同面积 {{ c.contract_area != null ? fmtArea(c.contract_area) : fmtArea(c.area) }} ㎡（元/㎡·天，不含税；天数自生效日起算）</div>
+            <div class="dl">
+              <span class="dt">① 合同单价</span><span class="dv mono">{{ c.unit_price_contract != null ? `¥${Number(c.unit_price_contract).toFixed(4)} /㎡·天` : '—' }}</span><span>标准公式推算</span>
+              <span class="dt">② 让利单价</span><span class="dv mono">{{ c.unit_price_concession != null ? `¥${Number(c.unit_price_concession).toFixed(4)} /㎡·天` : '—' }}</span><span>扣免租折让</span>
+              <span class="dt">③ 成本单价</span><span class="dv mono">{{ c.unit_price_cost != null ? `¥${Number(c.unit_price_cost).toFixed(4)} /㎡·天` : '—' }}</span><span>扣中介费+招商服务费</span>
+              <span class="dt">④ 实际单价</span><span class="dv mono">{{ c.unit_price_actual != null ? `¥${Number(c.unit_price_actual).toFixed(4)} /㎡·天` : '—' }}</span><span>{{ c.unit_price_actual != null ? '退租结算后' : '退租完结后生成' }}</span>
             </div>
           </div>
           <div class="card">
@@ -451,14 +409,19 @@ async function download(d: Any) {
                 <td class="num">{{ fmtMoney(b.amount) }}</td><td class="num">{{ fmtMoney(b.received) }}</td>
                 <td class="mono">{{ b.tax_point != null ? `${+(b.tax_point * 100).toFixed(2)}%` : '—' }}</td>
                 <td><span class="badge" :class="billStatus(b)[1]">{{ billStatus(b)[0] }}</span></td>
-                <td class="op"><template v-if="b.outstanding > 0 && can('receivable.manage', 'full')"><span class="lnk" @click="openPay(b.bill_no, 'full')">全额核销</span><span class="lnk" style="margin-left:8px" @click="openPay(b.bill_no, 'partial')">部分核销</span></template><span v-if="canEditPlan && !b.received" class="lnk" style="margin-left:8px" @click="editBill(b)">编辑</span></td>
+                <td class="op"><span class="lnk" @click="openBillDetail(b)">详情</span></td>
               </tr>
               <tr v-if="!plan.items.length"><td colspan="9" class="empty">尚未生成收款计划{{ canPlan ? '，可点右上角「生成收款计划」' : '' }}</td></tr>
             </tbody>
+            <tfoot v-if="plan.items.length">
+              <tr class="sum-row">
+                <td colspan="4">合计（不含税，{{ plan.items.length }} 条账单 · {{ dash(c.pay_terms) }}）</td>
+                <td class="num mono">{{ fmtMoney(plan.total) }}</td>
+                <td class="num mono" style="color:var(--ok)">{{ fmtMoney(planReceived) }}</td>
+                <td colspan="3"></td>
+              </tr>
+            </tfoot>
           </table>
-          <div v-if="plan.items.length" style="display:flex;padding:9px 10px;border-top:1px solid var(--line);background:#f7f9fc;font-size:12px;font-weight:700">
-            <span style="flex:1">合计（不含税，{{ plan.items.length }} 条账单 · {{ dash(c.pay_terms) }}）</span><span class="mono">{{ fmtMoney(plan.total) }}</span>
-          </div>
         </div>
       </div>
 
@@ -474,8 +437,14 @@ async function download(d: Any) {
               </tr>
               <tr v-if="!receipts.items.length"><td colspan="8" class="empty">暂无收款记录</td></tr>
             </tbody>
+            <tfoot v-if="receipts.items.length">
+              <tr class="sum-row">
+                <td colspan="3">已收合计（不含税）</td>
+                <td class="num mono">{{ fmtMoney(receipts.total) }}</td>
+                <td colspan="4"></td>
+              </tr>
+            </tfoot>
           </table>
-          <div v-if="receipts.items.length" style="display:flex;padding:9px 10px;border-top:1px solid var(--line);background:#f7f9fc;font-size:12px;font-weight:700"><span style="flex:1">已收合计（不含税）</span><span class="mono">{{ fmtMoney(receipts.total) }}</span></div>
         </div>
       </div>
 
@@ -543,6 +512,10 @@ async function download(d: Any) {
         </div>
       </div>
     </template>
-    <PayDialog v-if="payFor !== undefined" :bills="payBills" :preselect="payFor ?? undefined" :mode="payMode" @close="payFor = undefined" @saved="reload" />
   </div>
 </template>
+
+<style scoped>
+.tabpane .tb tfoot td{padding:9px 10px;border-top:1px solid var(--line);background:#f7f9fc;font-weight:700;color:#5b6673}
+.tabpane .tb tfoot .num{color:var(--ink)}
+</style>

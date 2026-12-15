@@ -82,9 +82,9 @@ const groups = computed(() => {
   <div @keydown.capture="onKey">
     <div v-if="spec" class="modal-mask on" @mousedown.self="close(null)">
       <div ref="root" class="modal" :style="{ width: spec.wide || spec.rows ? '680px' : '480px' }" role="dialog" aria-modal="true">
-        <div class="m-head">
+        <div class="m-head" :class="{ 'no-wrap-title': spec.titleNoWrap }">
           <span class="t">{{ spec.title }}</span>
-          <span v-if="spec.sub" style="font-size:11.5px;color:#8a96ad;margin-left:10px">{{ spec.sub }}</span>
+          <span v-if="spec.sub" class="sub" style="font-size:11.5px;color:#8a96ad;margin-left:10px">{{ spec.sub }}</span>
           <span class="x" title="关闭" @click="close(null)">✕</span>
         </div>
         <div class="m-body">
@@ -147,6 +147,8 @@ const groups = computed(() => {
 </template>
 
 <style scoped>
+.m-head.no-wrap-title .t{white-space:nowrap;flex:0 0 auto}
+.m-head.no-wrap-title .sub{flex:1 1 auto;min-width:0;line-height:1.45}
 .form-err{color:var(--bad);font-size:12px;margin-top:12px;min-height:16px}
 .ta{width:100%;border:1px solid #dbe3ee;border-radius:7px;padding:7px 10px;font:inherit;resize:vertical}
 .ms{max-height:180px;overflow:auto;border:1px solid #dbe3ee;border-radius:7px;padding:6px 10px;background:#fff}

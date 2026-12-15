@@ -13,6 +13,8 @@ MATRIX = {
     "contract.edit_all": ("合同 · 编辑（整本合同）", [_N, _N, _N, _N, _F]),
     "contract.quote": ("报价测算（NER）", [_R, _F, _R, _N, _F]),
     "receivable.manage": ("收款 / 对账 / 佣金", [_R, _N, _F, _N, _F]),
+    "commission.view": ("佣金计提 · 查看", [_R, _R, _F, _N, _F]),
+    "commission.feedback": ("佣金计提 · 金额异议反馈", [_N, _F, _F, _N, _F]),
     "agent.add": ("中介 · 新增", [_N, _F, _N, _N, _F]),
     "agent.edit": ("中介 · 编辑", [_N, _F, _N, _N, _F]),
     "agent.delete": ("中介 · 删除", [_N, _N, _N, _N, _F]),

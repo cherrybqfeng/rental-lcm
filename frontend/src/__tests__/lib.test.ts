@@ -14,7 +14,7 @@ describe('表单校验', () => {
     title: 't',
     fields: [
       { key: 'date', label: '日期', type: 'date', required: true },
-      { key: 'amt', label: '金额', type: 'number', min: 0 },
+      { key: 'amt', label: '金额', type: 'number', min: 0, max: 100 },
       { key: 'note', label: '备注', maxLength: 5 },
     ],
     rows: { key: 'items', title: '扣项', requiredWhenUsed: ['basis'], columns: [{ key: 'item', label: '项目' }, { key: 'amount', label: '金额', type: 'number' }, { key: 'basis', label: '依据' }] },
@@ -28,6 +28,7 @@ describe('表单校验', () => {
     expect(validateValues(spec, { date: '2026-02-30' })).toBe('「日期」格式须为 YYYY-MM-DD')
     expect(validateValues(spec, { date: '2026-12-04', amt: 'x' })).toBe('「金额」须为数字')
     expect(validateValues(spec, { date: '2026-12-04', amt: '-1' })).toBe('「金额」不得小于 0')
+    expect(validateValues(spec, { date: '2026-12-04', amt: '100.01' })).toBe('「金额」不得超过 100')
     expect(validateValues(spec, { date: '2026-12-04', note: '123456' })).toBe('「备注」不得超过 5 字')
     expect(validateValues(spec, { date: '2026-12-04', amt: '5', items: [] })).toBeNull()
   })

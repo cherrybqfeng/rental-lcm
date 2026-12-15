@@ -214,6 +214,11 @@ class Contract(models.Model):
     plan_total = models.DecimalField(null=True, blank=True, **M)
     ner = models.DecimalField(null=True, blank=True, **P)
     concession_rate = models.DecimalField(max_digits=5, decimal_places=4, null=True, blank=True)
+    # 四级单价（元/㎡·天，不含税）：合同→让利→成本→实际；让利单价口径同 ner，冗余存一份便于台账/报表取用
+    unit_price_contract = models.DecimalField(null=True, blank=True, **P)     # ① 合同单价 = 标准公式推算
+    unit_price_concession = models.DecimalField(null=True, blank=True, **P)   # ② 让利单价 = 扣免租折让后
+    unit_price_cost = models.DecimalField(null=True, blank=True, **P)         # ③ 成本单价 = 扣佣金后
+    unit_price_actual = models.DecimalField(null=True, blank=True, **P)       # ④ 实际单价 = 退租结算后
     remark = models.CharField(max_length=500, blank=True)
     created_by = models.CharField(max_length=64, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -298,6 +303,7 @@ class Receipt(models.Model):
 
 class Commission(models.Model):
     settle_no = models.CharField(max_length=24, unique=True)
+    payable_no = models.CharField(max_length=24, unique=True, null=True, blank=True)  # 应付编号：独立于计提单号，PY-YYYYMM-XXXX
     agent = models.ForeignKey(Agent, null=True, on_delete=models.PROTECT)
     contract = models.ForeignKey(Contract, on_delete=models.PROTECT, related_name="commissions")
     fee_type = models.CharField(max_length=8)  # 中介费 / 招商服务费
@@ -314,6 +320,14 @@ class Commission(models.Model):
     settle_date = models.DateField(null=True, blank=True)
     voucher = models.CharField(max_length=40, blank=True)
     created_at = models.DateTimeField(auto_now_add=True, null=True, blank=True)  # 应付台账的计提日期；历史单可空
+    # 金额纠错闭环（状态不变，仍为「待确认」）：招商反馈金额错误 → 财务更正金额；均只记最后一次并留审计
+    amount_original = models.DecimalField(**M, null=True, blank=True)  # 计提原始金额；首次更正时留存
+    dispute_reason = models.CharField(max_length=300, blank=True)  # 招商反馈的金额异议原因
+    dispute_by = models.CharField(max_length=64, blank=True)  # 反馈操作人
+    dispute_at = models.DateTimeField(null=True, blank=True)
+    amend_reason = models.CharField(max_length=300, blank=True)  # 财务更正原因
+    amend_by = models.CharField(max_length=64, blank=True)  # 更正操作人
+    amend_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         unique_together = [("contract", "fee_type", "reverse_ref")]  # 一单一费，防重复
@@ -322,6 +336,39 @@ class Commission(models.Model):
 class CommissionPayment(models.Model):
     """佣金核销流水：只增不改；更正走红冲（负数记录），不物理删除。"""
     commission = models.ForeignKey(Commission, on_delete=models.PROTECT, related_name="payments")
+    amount = models.DecimalField(**M)
+    paid_date = models.DateField()
+    voucher_no = models.CharField(max_length=40, blank=True)
+    remark = models.CharField(max_length=300, blank=True)
+    operator = models.CharField(max_length=64, blank=True)
+    reverses = models.OneToOneField("self", null=True, blank=True, on_delete=models.PROTECT, related_name="reversal")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class DepositRefund(models.Model):
+    """押金退款单：退租结算自动生成，独立于佣金计提，不参与三级单价重算。
+
+    应退（balance>0）生成正数退款单进入应付台账；应补缴（balance<0）走应收补缴单。
+    """
+    refund_no = models.CharField(max_length=24, unique=True)  # 退款单号 TK-YYYY-NNN
+    payable_no = models.CharField(max_length=24, unique=True, null=True, blank=True)  # 应付编号 PY-YYYYMM-XXXX，与佣金共用序列
+    exit = models.OneToOneField("Exit", null=True, blank=True, on_delete=models.PROTECT, related_name="deposit_refund")
+    contract = models.ForeignKey(Contract, on_delete=models.PROTECT, related_name="deposit_refunds")
+    tenant_name = models.CharField(max_length=64, blank=True)  # 收款人（承租人）快照
+    amount = models.DecimalField(**M)  # 应退金额，>0
+    paid = models.DecimalField(default=0, **M)
+    status = models.CharField(max_length=8, default="待核销")  # 待核销 / 部分核销 / 已核销
+    apply_date = models.DateField(null=True, blank=True)  # 结算依据日（验收日）
+    refund_due_date = models.DateField(null=True, blank=True)  # 退还截止日
+    settle_date = models.DateField(null=True, blank=True)  # 实际付款日
+    voucher = models.CharField(max_length=40, blank=True)
+    calc = models.JSONField(default=dict)  # 结算明细快照：押金/扣项/余额
+    created_at = models.DateTimeField(auto_now_add=True, null=True, blank=True)
+
+
+class DepositRefundPayment(models.Model):
+    """押金退款付款流水：只增不改；更正走红冲（等额负数）。"""
+    refund = models.ForeignKey(DepositRefund, on_delete=models.PROTECT, related_name="payments")
     amount = models.DecimalField(**M)
     paid_date = models.DateField()
     voucher_no = models.CharField(max_length=40, blank=True)
@@ -345,6 +392,7 @@ class Exit(models.Model):
     acceptance_date = models.DateField(null=True, blank=True)
     settlement = models.JSONField(null=True, blank=True)
     deposit_settled = models.BooleanField(default=False)
+    supplement_bill_no = models.CharField(max_length=24, blank=True)  # 应补缴生成的应收账单号，防重复
     legal_stage = models.CharField(max_length=4, blank=True)
     litigation = models.BooleanField(default=False)
     closed_at = models.DateTimeField(null=True, blank=True)

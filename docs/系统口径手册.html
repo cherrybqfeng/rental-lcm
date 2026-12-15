@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html data-page-node-id="FBAeSK0CnAP1ED8o06qbbK" lang="zh-CN"><head data-page-node-id="DNQds54eDHbNcDGSH7ejFw">
+<meta data-page-node-id="6bZwb28jmBLclECSDlM1ay" charset="UTF-8">
+<meta data-page-node-id="HtwVwxBQPCPCLFB1NcKcCD" name="viewport" content="width=device-width, initial-scale=1.0">
+<title data-page-node-id="tTz6c5haL2nDnxIS7w15eD" data-pnid-children="HWoPcdHcZQ23UZadwZeIyP">租赁全周期管理系统 · 口径手册</title>
+<style data-page-node-id="zfykoRnD8uZ5W0qn8j0g56" data-pnid-children="yDQihD1XZHgiZmGD2Coj8y">
+  :root{
+    --bg:#f5f6f8; --card:#ffffff; --ink:#1f2733; --sub:#5b6673; --mute:#8a96ad;
+    --line:#e3e7ee; --brand:#1f5fd6; --brand-dk:#16469f; --brand-bg:#eaf1ff;
+    --ok:#0f9d58; --ok-bg:#e7f6ee; --warn:#c77700; --warn-bg:#fff3e0;
+    --bad:#d33030; --bad-bg:#fdecec; --purple:#6b46c1; --purple-bg:#f1ebfb;
+    --mono:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;
+    --radius:12px; --shadow:0 1px 3px rgba(20,30,50,.06),0 6px 20px rgba(20,30,50,.04);
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;
+       color:var(--ink);background:var(--bg);font-size:14px;line-height:1.65;-webkit-font-smoothing:antialiased}
+  a{color:var(--brand);text-decoration:none}
+
+  /* Layout */
+  .layout{display:grid;grid-template-columns:250px 1fr;max-width:1500px;margin:0 auto}
+  aside{position:sticky;top:0;height:100vh;overflow-y:auto;background:#101828;color:#cbd5e1;padding:22px 0 40px}
+  aside .logo{padding:0 20px 16px;border-bottom:1px solid #1f2937;margin-bottom:12px}
+  aside .logo b{display:block;color:#fff;font-size:15px;letter-spacing:.3px}
+  aside .logo span{font-size:11px;color:#7b8aa3}
+  aside .search-wrap{padding:4px 14px 14px}
+  aside input{width:100%;background:#1b2436;border:1px solid #2b3750;color:#e5eaf2;border-radius:8px;
+              padding:8px 10px;font-size:12px;outline:none}
+  aside input:focus{border-color:var(--brand)}
+  nav a{display:block;padding:6px 20px;font-size:12.5px;color:#aab6c9;border-left:3px solid transparent}
+  nav a:hover{background:#162033;color:#fff}
+  nav a.active{background:#1a2a4a;color:#fff;border-left-color:#3b82f6}
+  nav .grp{padding:14px 20px 4px;font-size:10px;letter-spacing:1px;color:#64748b;text-transform:uppercase;font-weight:700}
+
+  main{padding:34px 42px 90px;min-width:0}
+  header.hero{margin-bottom:26px}
+  header.hero h1{font-size:27px;margin:0 0 6px;letter-spacing:-.4px}
+  header.hero .lead{color:var(--sub);font-size:14px;max-width:820px}
+  .meta{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+  .meta span{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:5px 13px;font-size:11.5px;color:var(--sub)}
+  .meta b{color:var(--ink)}
+
+  .notice{background:linear-gradient(100deg,#eaf1ff,#f4f8ff);border:1px solid #c9dbff;border-radius:var(--radius);
+          padding:16px 20px;margin-bottom:30px;font-size:13px;color:#234}
+  .notice b{color:var(--brand-dk)}
+
+  section{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+          box-shadow:var(--shadow);padding:24px 28px;margin-bottom:20px;scroll-margin-top:16px}
+  section h2{font-size:19px;margin:0 0 4px;display:flex;align-items:center;gap:10px}
+  section h2 .num{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:8px;
+                  background:var(--brand);color:#fff;font-size:13px;font-weight:700;flex:none}
+  section .desc{color:var(--sub);font-size:12.5px;margin:0 0 18px;padding-left:38px}
+  h3{font-size:14px;margin:22px 0 10px;padding-left:10px;border-left:3px solid var(--brand)}
+
+  /* Formula */
+  .formula{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:15px 18px;font-family:var(--mono);
+           font-size:12.5px;line-height:1.9;overflow-x:auto;margin:10px 0}
+  .formula .k{color:#7dd3fc}.formula .v{color:#fde68a}.formula .c{color:#94a3b8}.formula .hl{color:#6ee7b7;font-weight:700}
+  .inline-code{font-family:var(--mono);background:#eef2f7;border:1px solid var(--line);border-radius:5px;
+               padding:1px 6px;font-size:11.5px;color:#334155}
+
+  /* Table */
+  table{width:100%;border-collapse:collapse;margin:10px 0;font-size:12.5px}
+  th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{background:#f7f9fc;color:var(--sub);font-weight:700;font-size:11.5px;white-space:nowrap}
+  td code{font-family:var(--mono);font-size:11.5px;color:var(--brand-dk);background:var(--brand-bg);padding:1px 5px;border-radius:4px}
+  tr:last-child td{border-bottom:none}
+
+  /* Tags & boxes */
+  .tag{display:inline-block;font-size:10.5px;font-weight:700;padding:2px 9px;border-radius:20px;margin-right:5px}
+  .t-blue{background:var(--brand-bg);color:var(--brand-dk)}
+  .t-green{background:var(--ok-bg);color:var(--ok)}
+  .t-orange{background:var(--warn-bg);color:var(--warn)}
+  .t-red{background:var(--bad-bg);color:var(--bad)}
+  .t-purple{background:var(--purple-bg);color:var(--purple)}
+  .t-gray{background:#eef1f6;color:var(--sub)}
+  .box{border-radius:9px;padding:12px 15px;margin:12px 0;font-size:12.5px}
+  .box .bt{font-weight:700;margin-bottom:4px;display:block}
+  .box.blue{background:var(--brand-bg);border:1px solid #c9dbff}
+  .box.green{background:var(--ok-bg);border:1px solid #b8e6cc}
+  .box.orange{background:var(--warn-bg);border:1px solid #ffd9a8}
+  .box.red{background:var(--bad-bg);border:1px solid #f5c2c2}
+  .box ul{margin:6px 0 0;padding-left:20px}
+  .box li{margin:3px 0}
+  .src{color:var(--mute);font-size:11px;font-family:var(--mono);margin-top:12px;padding-top:10px;border-top:1px dashed var(--line)}
+  .src b{color:var(--sub);font-family:inherit}
+
+  /* steps */
+  .flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:12px 0;font-size:12px}
+  .flow .n{background:var(--brand-bg);color:var(--brand-dk);border:1px solid #c9dbff;border-radius:7px;padding:6px 11px;font-weight:600}
+  .flow .ar{color:var(--mute)}
+
+  .hide{display:none!important}
+  .foot{text-align:center;color:var(--mute);font-size:11px;padding:20px 0}
+  .toTop{position:fixed;right:22px;bottom:22px;background:var(--brand);color:#fff;border:none;border-radius:50%;
+         width:42px;height:42px;font-size:18px;cursor:pointer;box-shadow:0 4px 14px rgba(31,95,214,.35);opacity:0;transition:opacity .2s}
+  .toTop.show{opacity:1}
+
+  @media(max-width:900px){
+    .layout{grid-template-columns:1fr}
+    aside{position:static;height:auto}
+    main{padding:24px 18px 70px}
+    section{padding:20px 18px}
+    section h2 .num{width:24px;height:24px;font-size:11px}
+  }
+  @media print{
+    aside,.toTop,.search-wrap{display:none}
+    .layout{display:block}main{padding:0}
+    section{box-shadow:none;break-inside:avoid;page-break-inside:avoid;margin-bottom:14px}
+    body{background:#fff;font-size:11px}
+  }
+</style>
+</head>
+<body data-page-node-id="U3m13Ei2L2AHRuQWvEx2LX">
+<div data-page-node-id="BdakS3OS7fCGS4PAwDwYJq" class="layout">
+  <aside data-page-node-id="qbTuZviNHcNYIVcZAan1XQ">
+    <div data-page-node-id="8vAulAiE1gn6W4gekOmQUX" class="logo"><b data-page-node-id="hF7E00CuQrSXPD4gjPGc3y">租赁 LCM · 口径手册</b><span data-page-node-id="dAbDJ8EgJBCNeP3TAK1qyZ">Rental Lifecycle Management</span></div>
+    <div data-page-node-id="onCoNErRmnDXxofiQOaYrH" class="search-wrap"><input data-page-node-id="r4gCp9sBu2Yt1OfqxZ5OcQ" id="search" placeholder="搜索口径关键词…" autocomplete="off"></div>
+    <nav data-page-node-id="0Z24FbXaFMN5LeNXmADc2v" id="nav">
+      <div data-page-node-id="z3ffyplC5r8rPAjv29lYBp" class="grp">基础口径</div>
+      <a data-page-node-id="RcyIa2TXmuc7AnUuWFt23y" href="#s1">1. 金额与精度</a>
+      <a data-page-node-id="j5RpGFgPtECcSaJ6BFrXzd" href="#s2">2. 面积口径</a>
+      <a data-page-node-id="00V9GgHMijXA53bDGbiXUG" href="#s3">3. 日期口径</a>
+      <a data-page-node-id="i1qPCGLwr0m9XKcgD3JwKZ" href="#s4">4. 租金计算 (NER)</a>
+      <div data-page-node-id="i4wKMTn4bkkIHYprnSIfoq" class="grp">计价与出账</div>
+      <a data-page-node-id="1d5f1nR7BOMlsP7wx4FuJ3" href="#s5">5. 付款方式与切期</a>
+      <a data-page-node-id="U0iRre7jaSLg6KEj03shIr" href="#s6">6. 优惠与免租处理</a>
+      <a data-page-node-id="ocCIgt4ZlNCiEnDmH4PPMy" href="#s7">7. 四级单价 ★</a>
+      <a data-page-node-id="mu7mzEmkz0UFd78Z0U7ZPy" href="#s8">8. 应收与账单</a>
+      <a data-page-node-id="CMe2kvKZF99cbFZhJWthHh" href="#s9">9. 核销与红冲</a>
+      <a data-page-node-id="x3cdkqjIOXCcJdK7VRzIQX" href="#s10">10. 税金与开票</a>
+      <div data-page-node-id="oBxgFbrsHa4lW8VKFvbZGo" class="grp">成本与结算</div>
+      <a data-page-node-id="xEGRaDj4AbwDjpVTAxN6cx" href="#s11">11. 佣金与应付</a>
+      <a data-page-node-id="MWk6gQ6hXDOlsF3pdKVG41" href="#s12">12. 退租结算</a>
+      <a data-page-node-id="kAqCXfoQToQwMG3VCCRJjw" href="#s13">13. 变更管理</a>
+      <div data-page-node-id="AJMOXv4CJHaWs0WEAIUL06" class="grp">状态与统计</div>
+      <a data-page-node-id="6hFAsMHGqnCxtlQ0q7V3Ql" href="#s14">14. 合同状态机</a>
+      <a data-page-node-id="NG2HrTQ8YiBx3UZBoBaAaO" href="#s15">15. 概览 KPI</a>
+      <a data-page-node-id="bqxGDFxC64xm6PlCdCpmKY" href="#s16">16. 提醒与催收</a>
+      <a data-page-node-id="8GBVl7UXggwBrJHQy4ahaO" href="#s17">17.  dictionaries 字典</a>
+      <a data-page-node-id="NpnQFsusTHvDjkncjCFLG5" href="#s18">18. 数据留痕与安全</a>
+      <a data-page-node-id="rsuqFlQ87pwJgsl7OYWjuM" href="#s19">19. 权限口径</a>
+    </nav>
+  </aside>
+
+  <main data-page-node-id="gkVbofIw14IBrPNQg7VAeg">
+    <header data-page-node-id="FCZUDJ1vGafGssohS6PQcW" class="hero">
+      <h1 data-page-node-id="lBCSoLQnkn7oUp15hipVLK">租赁全周期管理系统 · 口径手册</h1>
+      <p data-page-node-id="XMUHEaECxef7e2Xckjbqh1" class="lead">本手册汇总系统当前生效的全部业务口径、计算公式、字段定义与触发时机，逐条对应源代码实现。适用于产品核对、开发对齐与新人查阅。所有金额均为<strong data-page-node-id="9bkI1O6WLwrXC2P92JcXRV">不含税</strong>口径。</p>
+      <div data-page-node-id="B6Cf1VhXYN8Ax3D3dH7Z5e" class="meta">
+        <span data-page-node-id="8cFv2dPClmQ6qPL0o7HS7b">版本 <b data-page-node-id="QIfNL7CUEylLc5Bm3JQsob">v1.0</b></span>
+        <span data-page-node-id="TEOTnxEF2DcTHt2z5dc8Zh">生成日期 <b data-page-node-id="CDLHjNuBGxBwTACuby25QQ">2026-12-14</b></span>
+        <span data-page-node-id="RxkwUeIfdnAhNPYN8dq4mG">口径条目 <b data-page-node-id="uv9gqAh0p1VwDLafeayzOX">19 类</b></span>
+        <span data-page-node-id="TRUgq07ajmk7tl2fbohSiZ">四级单价口径 <b data-page-node-id="r7hsFJhSCKkur1BXQlfLjr">合同面积 · 生效日</b></span>
+      </div>
+    </header>
+
+    <div data-page-node-id="GBfdkOfCsMtmusVXfAucy4" class="notice">
+      <b data-page-node-id="AMFEzgPSfBMhkmEfQs4j37">阅读说明：</b>标有 <span data-page-node-id="V9ENNLEkphQGhF6vygXX35" class="tag t-purple">★</span> 的章节为本次重点更新（四级单价分母统一为<strong data-page-node-id="z82O6ypOJKABYmLbGIWyQG">合同面积</strong>、D 起算日统一为<strong>生效日</strong>）。每个公式块中的 <span data-page-node-id="OVJA030ZgvqsXKxDJGqKaR" class="inline-code">变量名</span> 与代码字段一致；「来源」标注对应代码文件。可用左侧搜索框快速定位。
+    </div>
+
+    <!-- 1 金额与精度 -->
+    <section data-page-node-id="PGJZCxHIOfR2k5T0G5voTz" id="s1">
+      <h2 data-page-node-id="5UXriqqgjBlo7p1EA7CMx5"><span data-page-node-id="oCFAyalDoBKvDXSnsWdXyW" class="num">1</span>金额与精度口径</h2>
+      <p data-page-node-id="FQ7S12paMktVuL0QrDj1aA" class="desc">全系统统一的数值存储与舍入规则，禁止浮点运算。</p>
+      <table data-page-node-id="kccUes91BEExvJbrxclIFj">
+        <tbody><tr data-page-node-id="kPfgrEpTUR0N8ebrzk1ghW"><th data-page-node-id="zFi4HDsdP67JfekuQjzvDo">项目</th><th data-page-node-id="vcgO1p2e03VTj8xUFS6a4p">口径</th><th data-page-node-id="Q8YGgMsqutAYB1gXYNbJPp">实现</th></tr>
+        <tr data-page-node-id="EivmkRZL1qePjOxciFz49f"><td data-page-node-id="uRJaMfQRssI9YSruPevlEL">金额字段</td><td data-page-node-id="ydTt7mZGbGWCAbzxAgXcDr">DECIMAL(14,2)，2 位小数</td><td data-page-node-id="iyTh2xKZO9vm6KbiE5oZPm"><code data-page-node-id="ugo07VSYxRqR6JLt09bZtS" data-pnid-children="wlCvldfXS51xonOB5aUwfs">q2()</code> = ROUND_HALF_UP 四舍五入</td></tr>
+        <tr data-page-node-id="aXuSnEe5CyuVqXh3TBsKrX"><td data-page-node-id="iPPhM0gl8jQ7xDbsYuJ8Rg">单价字段</td><td data-page-node-id="8k4KOpgSHHHrMCW1KTuseL">DECIMAL(10,4)，4 位小数（元/㎡·天 或 元/㎡·月）</td><td data-page-node-id="7UQuepZzIzNcZ1GpP5prOf"><code data-page-node-id="YdIvekjr0rueogJ5z8pSYy" data-pnid-children="ojOB6pjD5jm23aH5tC7ubp">q4()</code> = ROUND_HALF_UP</td></tr>
+        <tr data-page-node-id="E6PuWpqFx0tjnzq1tzWiee"><td data-page-node-id="KcSADmw6L13LzXNLzZxB3b">税率/让利率</td><td data-page-node-id="FNHIeNHNPkbwaH58vs20lz">小数存储，如 0.06 = 6%</td><td data-page-node-id="kzwJKcDLHdOuUQ4Gaw7H9y"><code data-page-node-id="APkc6kYOFNmP7tbBosZKIv" data-pnid-children="dV1KFxkBeOm4rU3oKxgT4u">max_digits=5, decimal_places=4</code></td></tr>
+        <tr data-page-node-id="dhJMbKe9oQqicZPA3HAOzn"><td data-page-node-id="gv9VXIq2h6zgTEVZ5jqtL4">运算方式</td><td data-page-node-id="XcqnMccUI1O4DNMF712H9n">全程 Decimal，禁止 float 参与金额计算</td><td data-page-node-id="4RQF0ZotqbqhbJWH6rh1f4"><code data-page-node-id="CVq7o0LSlbvzRD2WH90a2J" data-pnid-children="SiIKVySIWTi2lPyHtyCb3X">D = Decimal</code>；<code data-page-node-id="ouemTVZM1rkakYy1yUu1qN" data-pnid-children="NDl6WQfRXgNB5pwV3etLgZ">D(str(x))</code> 转换</td></tr>
+        <tr data-page-node-id="mJ8RDYAWNnJXO8HgB3liPq"><td data-page-node-id="FBllg8AiHc97rmnoPLA1BS">金额含税性</td><td data-page-node-id="GKrbP8YeyQvIf3YEZbAxyg">固定不含税；历史字段 <code data-page-node-id="JpiADkWhjOn7rDuFrZsUOH" data-pnid-children="WnIPyknMyLg12OnS1Vbw2i">tax_included</code> 已停用</td><td data-page-node-id="EcdMpNMkAn0oGWWJDjjvcV">接口统一输出 <code data-page-node-id="WreD7IgEzmazm65DZ05C24" data-pnid-children="vRktnTCWhVLObRnq0zCVzn">amount_basis: "不含税"</code></td></tr>
+      </tbody></table>
+      <div data-page-node-id="ir0bPTXGMv9tvPtqK9em6m" class="box blue"><span data-page-node-id="ijHiHSvggLmnm7EFgAbuNF" class="bt">舍入原则</span>先按 Decimal 精确计算，最后一步才 q2 / q4 舍入；中间结果不舍入，避免累计误差。</div>
+      <div data-page-node-id="6ShAuTn9tUCCPztAZlbV3z" class="src"><b data-page-node-id="WJ6jk17UnOtR7OdC5fGyRy">来源：</b>domain/money.py · apps/lcm/models.py (M / P 字段定义)</div>
+    </section>
+
+    <!-- 2 面积 -->
+    <section data-page-node-id="TD21pv2leSOXKcrnyiwlie" id="s2">
+      <h2 data-page-node-id="eTdjWsTJOJIDKEsC6luA56"><span data-page-node-id="eKFtRHZahjGfzyQ3QB3h1z" class="num">2</span>面积口径</h2>
+      <p data-page-node-id="1d4K0YyHJKInUF2jitBlRb" class="desc">四种面积各司其职：四级单价分母用<strong>合同面积</strong>，租金应收 / 应收计划 / NER 用<strong>计租面积</strong>，物业费另用物业计算面积。</p>
+      <table data-page-node-id="9km4hk7eq1WHTH8ezvC32N">
+        <tbody><tr data-page-node-id="csRYI3ngJ7nC3o0Cw95l9e"><th data-page-node-id="KoL2VT3ezSDhqEbCyobQdu">面积</th><th data-page-node-id="vACCemMFmiYMHlqWbM93D3">字段</th><th data-page-node-id="LOJfmxFZxEKcamK26hBfBt">来源 / 规则</th></tr>
+        <tr data-page-node-id="GnggpFK6rryql2NMykoixw"><td data-page-node-id="BFyJWUFtWsHWWkYwU0MafZ">计租面积</td><td data-page-node-id="mzBMBJkPI6m23twVtBFRLU"><code data-page-node-id="E051wWfPnIj5iMhrXF6D8o" data-pnid-children="ik1JIlhone2efyKiMH4w8h">area</code></td><td data-page-node-id="Imk6ZvzOr9NfahynvlEykD">由房号 units 的 <code data-page-node-id="3JFqAhFAtkVEN67gP3GPQ6" data-pnid-children="HUt9Kh4TW4i4hTLj0UnbfC">rent_area</code> 汇总，签约后不可修改；<strong data-page-node-id="MqZEhkO9kV49TcAhv1mEPb">租金应收 / 应收计划 / NER 的分母</strong>；仅当合同面积缺失时回退作四级单价分母</td></tr>
+        <tr data-page-node-id="XXfxEYFcGgvCRmvcTJbrgW"><td data-page-node-id="pdBiJwLf9thPoZIyIHzf34">合同面积</td><td data-page-node-id="HQ449MSS8N8oOvfJsM7jSw"><code data-page-node-id="I8LI24iTovflkOHEGOwWVd" data-pnid-children="X3lkd9CJyS8L8FOppQzdgW">contract_area</code></td><td data-page-node-id="E7KlVFDFXwJaqHMUutaXgr">手动录入，与房源计租面积相互独立；<strong>四级单价①②③④的统一分母</strong>（历史合同缺失时回退计租面积）</td></tr>
+        <tr data-page-node-id="HjZPRWHSCxITuGxJL2SAEO"><td data-page-node-id="czJSFiaSLGChDrIDmrDxz5">物业计算面积</td><td data-page-node-id="BEwrAHYELvB9lKc1492wjX"><code data-page-node-id="OmHktz09N4KPHvf8cKuSun" data-pnid-children="zSbaqi0t0ZAhi0jFJOoGDg">prop_area</code></td><td data-page-node-id="pfjs3qtFtI7LdwqABkfDYN">默认取合同面积（旧数据缺失时回退计租面积）；物业费 = 物业单价 × 该面积</td></tr>
+        <tr data-page-node-id="DhqjPzqOyZh5or9gjih3E5"><td data-page-node-id="WSxLdDwwKWZZP5pRucSkSk">房源实际面积</td><td data-page-node-id="MRrcBRpxEoe5YRUMfYTIlI"><code data-page-node-id="Chxa2LOsdvH9FnLRvD5wYr" data-pnid-children="AAg3WYrNOVYMc2Aj4hlEHw">actual_area</code></td><td data-page-node-id="KKfThYjeXKerHoF0WPeuMH">房源档案字段，不参与任何计价</td></tr>
+      </tbody></table>
+      <div data-page-node-id="y2joC6TFV0qaOODO5gibqA" class="box orange"><span data-page-node-id="HSycLFG3EOLKmDYywxUPO9" class="bt">面积变更原则</span>追加式——扩租新增行、退租回填退租日，不改写不删除；面积变更时按价保护校验，主房号面积减少不得越过可用面积。</div>
+      <div data-page-node-id="oMPbI04TehykCl8LH4Nehw" class="src"><b data-page-node-id="Fh70oI7bA9e7AvL7CnfVqz">来源：</b>apps/lcm/models.py · frontend/src/lib/wizard.ts (propertyArea) · domain/rent_engine.py</div>
+    </section>
+
+    <!-- 3 日期 -->
+    <section data-page-node-id="dAHYjWUzCHr7XRvBoCUeUy" id="s3">
+      <h2 data-page-node-id="kGHXUQUU5HHo2y1qujSAaa"><span data-page-node-id="8mMeaMrU7JfZFFucBVcGGd" class="num">3</span>日期口径</h2>
+      <p data-page-node-id="WxcjrqjvE3svmEcjdirQT2" class="desc">八个独立日期 + 两个物业日期，禁止文本混装；区间均含首尾。</p>
+      <h3 data-page-node-id="xDAJyTZBhNcPYikW24KcVA">日期字段与必填</h3>
+      <table data-page-node-id="LAYSaqg6JZ6J6GUtcRuCez">
+        <tbody><tr data-page-node-id="gevhvQuq4QVUkPtUO5ah8P"><th data-page-node-id="ZVDf1kVrmryd46Ft6BIo4U">字段</th><th data-page-node-id="bcYI6JtTXG57eu8b4iSfUk">含义</th><th data-page-node-id="t4XqI6XardSsFLfDAcuTWH">必填</th></tr>
+        <tr data-page-node-id="Gs8sDNP7WppG3QQoU1tNA0"><td data-page-node-id="cAGce04I67epWsjHVB9yhh"><code data-page-node-id="SkJQxh4TIbDHNUygquUi8C" data-pnid-children="BwlSofaypzrXP95e4Vfz0G">sign_date</code></td><td data-page-node-id="pdCbU6i6BIo6pJN39qOhgZ">签约日</td><td data-page-node-id="GHczQMAYHpGMosUtVqQyWu">是</td></tr>
+        <tr data-page-node-id="ScBa8JjSiXZEg6sIzlmJcj"><td data-page-node-id="7FKSHijH1US0BZaPpdW13O"><code data-page-node-id="EZlfUb9qB9ox3JfrF1gCrp" data-pnid-children="zu7cFvMXSPI6kcAMpfa9yx">effective_date</code></td><td data-page-node-id="EiAloPvACugr3HnGns4vRW">租期生效日（租金应收 / 四级单价 D 起点）</td><td data-page-node-id="MzGy5yneKByDzYRrCLoinq">是（非草稿）</td></tr>
+        <tr data-page-node-id="LgDK5R1jXjZ8EqlcgyyPNc"><td data-page-node-id="5YUABlaMMZDt1NE5Pz2QKC"><code data-page-node-id="oZIGxGIcbWEyE8Sl1bbbZD" data-pnid-children="ijdbLF3Hxw2YY0mN5SxCUO">delivery_date</code></td><td data-page-node-id="lQP7PGwopX95Bo2KRKkKKT">交付日</td><td data-page-node-id="Fh0sPqzQXD4bE60AP95ibm">否，且不参与测算</td></tr>
+        <tr data-page-node-id="G7rDOSQ4D8UUc3FBMMi5IW"><td data-page-node-id="1MnUaP8S7zcrFc4E61HIxN"><code data-page-node-id="O4I0WELWmuCs9NFT6ox4Eg" data-pnid-children="j3C5s7yGED2f9pV4gHLGcQ">acceptance_date</code></td><td data-page-node-id="3oGHikDyGbgOJkIlmdq2Xf">验收完成日</td><td data-page-node-id="2vh3LFdSS5RpCSrIkAmh55">否</td></tr>
+        <tr data-page-node-id="AhJ8vuJR0MdSt2VQHSGPKC"><td data-page-node-id="V5a4PV1DcDP7qFBoPM93db"><code data-page-node-id="YRsiZ08k0e6ZpcVDWPsemS" data-pnid-children="MFoHNcYr7yooG1wjclRujj">fit_out_from / to</code></td><td data-page-node-id="QbqNT7YXIUhvyEVXxPr4Ar">装修期起止</td><td data-page-node-id="AMOdPXXIVnRShLmQiJECSq">否</td></tr>
+        <tr data-page-node-id="BIpSFAcKQjB2nhMXeNeX2f"><td data-page-node-id="hFh7XAI4xkPVUdB4d8c7EH"><code data-page-node-id="jXEsnN5GdInv4FRaFqLu5s" data-pnid-children="bo3ld8PNrUH5JfxpeB5KeJ">free_start / end</code></td><td data-page-node-id="u61OrveVbJ0MaL5uOHJZuV">免租期起止</td><td data-page-node-id="7Tv3XLiFYVeM1BlQGoQlPJ">否</td></tr>
+        <tr data-page-node-id="xqK4gIca6C1fKXhVdH8CmO"><td data-page-node-id="smcUxDW5zAJ4BUew6eJTIA"><code data-page-node-id="0DGiaDpDQNwNayCXZNHgCR" data-pnid-children="ikVu6GquPVj2l7hywBok9c">rent_start</code></td><td data-page-node-id="LhJruKz7GzhXkQVdo8731p">起租日 = 免租结束次日</td><td data-page-node-id="I0Rqowc6Y8shy7ETzt0S5v">是</td></tr>
+        <tr data-page-node-id="Gg5IzSV5uEz6JfHoiH5OAy"><td data-page-node-id="Zn9ezO4hymfhnl7j3mUuGx"><code data-page-node-id="ZPEj41yP9y3Dh0u59uSCcp" data-pnid-children="H1jVZukq8ZYJOuwoUWOz0X">end_date</code></td><td data-page-node-id="PDEVD677vOfjsJunEsCj1m">到期日</td><td data-page-node-id="pLH8hHFf59DClzPPthQMlK">是</td></tr>
+        <tr data-page-node-id="10Ru5mx8BOJpHjMKaTZGbC"><td data-page-node-id="gXL9pES7AqGGFbR40bMpQO"><code data-page-node-id="ABj0XB27CUKFpUUW9wGcJz" data-pnid-children="xW85Mtp9LckRALRuHFwnQz">prop_start_date</code></td><td data-page-node-id="2jgm2RvdP50dcmk10ORR4d">物业起算日，默认 = 生效日</td><td data-page-node-id="3ix5I3QnqZCIr1VoIrBH5o">是</td></tr>
+        <tr data-page-node-id="rWTP3YQFovQaaDykcDyrFx"><td data-page-node-id="fvEkovJs2PKfsBUA5bwwfj"><code data-page-node-id="EFzg9Imh2HzA7FKDNJQq5S" data-pnid-children="C2fYxSacB0vdBJjAutwvV7">prop_end_date</code></td><td data-page-node-id="a9tumVgANjQ1DAfWUA2HhS">物业到期日，默认 = 租期到期日</td><td data-page-node-id="HHp3fG4GFMm69heV0OUcjA">否</td></tr>
+      </tbody></table>
+      <h3 data-page-node-id="MLAG3gFCeuAWulpn2JV91x">日期链校验</h3>
+      <div data-page-node-id="AuZD8qAGCXdH0TRzlSsifp" class="flow">
+        <span data-page-node-id="u1oVqopQprmc1AAearHeun" class="n">签约日 ≤ 生效日</span><span data-page-node-id="6m7H1Ixfw4fxGxRDRQECLt" class="ar">→</span>
+        <span data-page-node-id="SzAssFewYzzcjfDy1kHVHQ" class="n">生效日 ≤ 交付日</span><span data-page-node-id="bdlEh8ui2t3iHVJAio6x7y" class="ar">→</span>
+        <span data-page-node-id="hb7xt4SpAjDnflzKAZyHzD" class="n">起租日 = 免租结束次日</span><span data-page-node-id="6ReMjDgk1yztlM7WPyCgKV" class="ar">→</span>
+        <span data-page-node-id="61YcCb8MWN7xtgO3EDDbUH" class="n">到期日 &gt; 起租日</span><span data-page-node-id="jkInftf6ueWxsbLelmgBr5" class="ar">→</span>
+        <span data-page-node-id="2EehyIZiZZHqvgj1jN7fED" class="n">物业起算日 ≤ 物业到期日</span>
+      </div>
+      <h3 data-page-node-id="ixtg9CCaaxpVTVQBDj77XJ">区间口径</h3>
+      <div data-page-node-id="elzqVBOiKTIMEhPHfvKc44" class="formula">
+租金应收范围   = <span data-page-node-id="HDpEnL9P2InQxzMpJMPoMD" class="hl">生效日 ~ 到期日</span>（含首尾，免租期计入应收后作为折让抵扣）<span data-page-node-id="oaAivzO89NCDCAkyts1snj" class="c"> // 非草稿</span>
+物业应收范围   = <span data-page-node-id="5DYf5JIOcuBAQIiFJumWFB" class="hl">物业起算日 ~ 物业到期日</span>（含首尾）
+合同总天数 D   = 到期日 − <span data-page-node-id="lCuT0v5ea5ShyoICanQARR" class="hl">生效日</span> + 1
+实际占用天数   = 实际退租日 − <span data-page-node-id="ZIKY4sq3S0lKfzyp3DcfnR" class="hl">生效日</span> + 1
+物业免租天数 X = 生效日 − 物业起算日（&gt;0 生效）
+      </div>
+      <div data-page-node-id="L2HKG3eGTx0zOm953yPngG" class="box green"><span data-page-node-id="JOqn3v4G7rBRvhr88viGUK" class="bt">实时测算齐备 8 项</span>生效日 · 到期日 · 起租日 · 物业起算日 · 季度租金 · 合同面积 · 物业费（默认 8 元/㎡·月）· 计算面积（默认 = 合同面积）。交付日、合作主体、客户、房号不参与测算。</div>
+      <div data-page-node-id="Gt2US4B68AXG31YaRSHqq2" class="src"><b data-page-node-id="i2VZIZmyxn6IXEaIlYoLwr">来源：</b>apps/lcm/views.py (日期链校验 / QuoteCalcView) · frontend/src/lib/wizard.ts (QUOTE_DATE_FIELDS)</div>
+    </section>
+
+    <!-- 4 租金计算 -->
+    <section data-page-node-id="s2MtFMFaWAna82e3RIDlIf" id="s4">
+      <h2 data-page-node-id="hOnlBp3V8MEEle87iPtpES"><span data-page-node-id="ufryeLubQNgGUd5nmHmvmq" class="num">4</span>租金计算口径（NER / 让利）</h2>
+      <p data-page-node-id="aOiI2Ba2XJ88bD2wfXErU6" class="desc">四步算法：按租赁年切分 → 全额应收 → 逐条折让 → 折成净有效单价。</p>
+      <div data-page-node-id="kUORxWIZt6aA1PR7apD9Vh" class="formula" style="white-space:pre-wrap"><span data-page-node-id="pBVVLHnLCYUFtwxBnxn07u" class="c">① 挂牌单价 P0（元/㎡·天）</span>P0 = 季度租金 ÷ 3 × 12 ÷ 365 ÷ 计租面积
+   等价：月租金 = P0 × 面积 × 365 ÷ 12
+<span data-page-node-id="1FtkHUCfEQF4fQR6VxNgmo" class="c">② 逐年租金（按租赁年周年切分，递增并封顶）</span> 第 i 年日租金 =<span data-page-node-id="nmloIpjWWnt9263hcXv6Wd" class="v">首年租金基准</span> × (1+递增率×i)     <span data-page-node-id="SlOAgSb6uY7U849WFazH7s" class="c">[base=首年租金]</span> 或 上一年日租金 × (1+递增率)<span data-page-node-id="kCt9MnPngvHaXyWjhJ7ZU3" class="c">[base=上一年度租金]</span> 封顶：日租金 ≤ P0 × (1 + escalation_cap) gross_i = 日租金_i × 面积 × 天数_i ΣR = Σ gross_i
+<span data-page-node-id="gSv6eoi1aFw0GpcaTitmFr" class="c">③ 折让 C（先免后折；免租按当期递增后租金计）</span> 免租(月口径) = 当年租金 ÷ 12 × 月数 免租(日期口径) = Σ 当期日租金 × 面积 × 免租天数<span data-page-node-id="zlJXCKJS4G4lwqZWnS1Q5A" class="c">[日期优先于标签，避免重复]</span> 装修补贴 = 元/㎡ × 面积 ；年付折扣 = (R−C) × 折扣率 C = Σ 各项折让
+<span data-page-node-id="3TI1roRYOTcfAWkjHaJ0Vr" class="c">④ 净有效单价 NER 与让利率</span><span data-page-node-id="Fokez86UugYf4jo6fHeHzc" class="hl">NER = (R − C) ÷ (面积 × 总天数D)</span>       <span data-page-node-id="KA8pgJdIfeGdYAXDKMwxhy" class="c">// D 自生效日起</span> 让利率 = C ÷ R<span data-page-node-id="fvt0bV400yZUQnT5aujsTe" class="c">// 验收锚点口径</span></div>
+      <div data-page-node-id="g0sntzK95IOtYDymwRCvpd" class="box orange"><span data-page-node-id="slCqnx2KoFc4MHPAZuAUHE" class="bt">复核阈值</span>综合让利率（含物业减免）＞ 8% 时返回 <code data-page-node-id="hh4NLphJUA2RP86TmScmGN" data-pnid-children="xX6f8EGJ5hSz63kZw2PW7U">warn</code> 标记「＞8% 待复核」，仅提示不阻断。让利金额不含物业 / 水电 / 车位。</div>
+      <div data-page-node-id="xziS2fbUZFyzowotccv5pA" class="src"><b data-page-node-id="rT0Ezv0s3MrArmqBdGAJvW">来源：</b>domain/rent_engine.py (calc_quote / lease_years) · apps/lcm/views.py (QuoteCalcView)</div>
+    </section>
+
+    <!-- 5 付款方式 -->
+    <section data-page-node-id="wPsuVg1Qj9RWBjY0K44E0s" id="s5">
+      <h2 data-page-node-id="bUBJfX12oJ4M4UrfglCoQw"><span data-page-node-id="cnj8XNnmHHa6MlPGhDP1h7" class="num">5</span>付款方式与切期口径</h2>
+      <p data-page-node-id="BLZFL9jSCJSb4zUQC5QUEB" class="desc">押 X 付 Y 由基础数据字典维护，押金月数以字典为唯一依据。</p>
+      <div data-page-node-id="lyIcEOUGEPg3J1MC47Xm7L" class="formula">
+parse_pay_terms("押三付三") → (押金月数=3, 付款周期=3)
+押金金额 = 月租金 × 押金月数
+每期金额 = Σ (当期各租赁年日租金 × 面积 × 覆盖天数)
+切期     = 自起算日起每 <span data-page-node-id="NxFKnv7xUpuHmWxOrEMwnX" class="v">cycle</span> 个自然月一期，末期截断
+<span data-page-node-id="Hy1jgA7mQLvaLEPwA2zCso" class="hl">应付日 = 每期首月 5 日</span>
+      </div>
+      <table data-page-node-id="nmcdNXAwKNGGYeXDkLwC0m">
+        <tbody><tr data-page-node-id="8nYMy22twnspuQbEWJGdnH"><th data-page-node-id="dafTsd42yS6JBLF3R1e7GR">内置付款方式</th><th data-page-node-id="tSJVmmezh6mr3lU8FWW5Kv">押金月数 X</th><th data-page-node-id="2e9S6JvNLE3pgysU9IIBcm">周期 Y</th></tr>
+        <tr data-page-node-id="A9IDmg6OXJW01Uytg2iwDC"><td data-page-node-id="bsuaWDfM6bNnWkUnIEFUrD">押一付一</td><td data-page-node-id="wWZzItaDG3gkehfLJssLQh">1</td><td data-page-node-id="xqvYNPfjncf9bpUcBYWLt1">1</td></tr>
+        <tr data-page-node-id="bNPNvqFjaafv9ML6q1pr88"><td data-page-node-id="kos4yOtR4ZMTPmOBh2zyJD">押一付三</td><td data-page-node-id="t2xm6V4IUqwpJR50oOJrhu">1</td><td data-page-node-id="CneqgIlRrlyxnaOVEL5oyi">3</td></tr>
+        <tr data-page-node-id="FEoAqO1aMlBl9gr4VBVK17"><td data-page-node-id="WEnfpGBTi7PsgnMYTl0jAc">押二付三</td><td data-page-node-id="KqDdQMRMd2cUt94r5dneaA">2</td><td data-page-node-id="OtgOryGYQ6RKHgCKSA8FqG">3</td></tr>
+        <tr data-page-node-id="APgyHKCVLbTRurrnhc95qI"><td data-page-node-id="ghjV7s8JI6SEW5jUeAi5iO">押三付一</td><td data-page-node-id="5fHBJgY3DUIRRR3AjXEVW8">3</td><td data-page-node-id="9rmxJtpvWdUZeTgZSA1QCE">1</td></tr>
+        <tr data-page-node-id="FHPmBLy38ZbemaQ9sNp8qd"><td data-page-node-id="AWSxrYu9Iutut9cTHLm4lO">押三付三（默认）</td><td data-page-node-id="T9fMl8OvysJ1H74VHRdMfi">3</td><td data-page-node-id="o8ZAk6FiMhGF9TcFM4FIep">3</td></tr>
+        <tr data-page-node-id="aZBvXLlu6zaF4Ndg9gWZRt"><td data-page-node-id="r1Y1hujtP552DaL0v1j6fq">押三付六</td><td data-page-node-id="Jf8K0wAi8e94l4IpxnudOO">3</td><td data-page-node-id="npgLw29PtJQWQWvaMNJoBn">6</td></tr>
+      </tbody></table>
+      <div data-page-node-id="NdvzZ1vskA2T8FfL0OFNb0" class="src"><b data-page-node-id="Og0LEm7IKyjVoNvbWAe9FW">来源：</b>domain/plan_engine.py (parse_pay_terms / periods_between) · apps/lcm/views.py (付款方式字典校验)</div>
+    </section>
+
+    <!-- 6 优惠免租 -->
+    <section data-page-node-id="nvgoGvrElZeqJ1ULwYGBG7" id="s6">
+      <h2 data-page-node-id="rEbJq7KUpe4RrUz1Wewcmn"><span data-page-node-id="BpO8kSrDduO5DLDRSnYfzm" class="num">6</span>优惠与免租处理口径</h2>
+      <p data-page-node-id="2P7Bxm59torhdvHN6UQzCw" class="desc">优惠类型用于测算折让；免租处理方式决定应收计划如何体现免租。</p>
+      <h3 data-page-node-id="jhxFsXhEp6mApIP1xORmfy">优惠类型（rent_concessions）</h3>
+      <div data-page-node-id="vkVc7Dcn9OlrQweRXKCLKY">
+        <span data-page-node-id="8w9gksewnh3CQP3hCof8lH" class="tag t-blue">免租 N 个月</span><span data-page-node-id="ENo2RMHTg9VIWCnuE6SGyT" class="tag t-blue">装修补贴 元/㎡</span>
+        <span data-page-node-id="l7rAcOWr9aoCtiieJwcdq1" class="tag t-blue">年付折扣</span><span data-page-node-id="CXKSQ6qwNMNozcVdn7fdB2" class="tag t-blue">物业减免</span>
+        <span data-page-node-id="RkoO3XdbgS92NcnIJVSaHq" class="tag t-blue">押金减半</span><span data-page-node-id="DZ0BcSjNMX8bZfK06GSdh0" class="tag t-blue">递增冻结</span>
+      </div>
+      <h3 data-page-node-id="FKZqLxjxziYeIhqzNIkYz4">免租处理方式（基础数据字典，算法内置绑定 code）</h3>
+      <table data-page-node-id="n9YQorUvYVFmajghf887rX">
+        <tbody><tr data-page-node-id="OZnggEe172Zov0UFZEdzYd"><th data-page-node-id="34PsuaEzHQ6H1oEFxji6I3">code</th><th data-page-node-id="nIbuufCD43ATTD2YWlNV8A">名称</th><th data-page-node-id="HdhmxYTjlAwolFRN8RM5rN">应收计划体现</th></tr>
+        <tr data-page-node-id="mxAq3ZeKZBwbxTEIlU8EqA"><td data-page-node-id="hMVCrdtGISG0tZBJaj21yP"><code data-page-node-id="ppLGjHgpmVOfXIgwkGCxKH" data-pnid-children="G3f1NxDqA9RTccEBGkJMDN">front_zero</code></td><td data-page-node-id="gzQnd41n5o0lPAoYIX914U">前 X 天/月不付</td><td data-page-node-id="LDxSrhpEYaZeOeVqLUq5Ox">起始日前 X 天对应期次金额置 0</td></tr>
+        <tr data-page-node-id="fEzGH1Y5pEYL0RBZlgtE0Q"><td data-page-node-id="XPMgRBxhA0PEhu99b2Rfbq"><code data-page-node-id="oF5HVzeguAIW8GJq7ZwDgB" data-pnid-children="FELkTxBx2HVukQtUirPkLL">back_zero</code></td><td data-page-node-id="Dkwdgvb2un37RmHS6BbwH0">最后 X 天/月不付</td><td data-page-node-id="cuouskLDUr33AYVtNW13OU">到期日前 X 天对应期次金额置 0</td></tr>
+        <tr data-page-node-id="QzIhGTNTjnhg55m4DdxC2b"><td data-page-node-id="d2jA36Fic2iM0cSgRAqdv5"><code data-page-node-id="JHAACRj7w8yAiMkcwAo3QA" data-pnid-children="HhhUpAQQgQzviH5PvMJXnz">spread</code></td><td data-page-node-id="cZbewmcNDdwCzCotFWPOgl">平摊到每个月</td><td data-page-node-id="08mKzJyel45ehqPpFWwd98">折让额按各期金额比例摊到每期，末期吸收尾差</td></tr>
+      </tbody></table>
+      <div data-page-node-id="K7gFM9IXWd99WBMe0KxyZl" class="formula">
+租金 X = 第 4 步免租期日期折算的闭区间天数
+物业 X = 生效日 − 物业起算日
+展示    = <span data-page-node-id="PLv7bdjmw728XtuEd4cARH" class="hl">按日历月换算</span>（满月显示「N 个月」，不足显示「N 天」），底层始终按天计算
+      </div>
+      <div data-page-node-id="6ZZZyBoHj3J2Va8AFpjUhQ" class="box blue"><span data-page-node-id="q6STSBilMGrbILbxlCMDp5" class="bt">独立配置</span>租金与物业各自选择免租处理方式，互不影响；算法不可编辑，管理员仅维护文案与启停。</div>
+      <div data-page-node-id="mgqo7oAZbW6e2YYzfVUHNB" class="src"><b data-page-node-id="wNgpatCpg4U9AozpMQYzoc">来源：</b>domain/plan_engine.py (free_window / apply_free_mode / spread_free_concession) · models.py (FreeModeDict)</div>
+    </section>
+
+    <!-- 7 四级单价 -->
+    <section data-page-node-id="AHycADzzvmuQFWU8MdVhsU" id="s7">
+      <h2 data-page-node-id="8AoPrxv5kpzKYDFPXvBGkB"><span data-page-node-id="qvdyQvT8jqSMpDYj97jgm4" class="num">7</span>四级单价口径 <span data-page-node-id="R9qHlOo7h2mvAzEVeBzvDr" class="tag t-purple">★ 本次更新</span></h2>
+      <p data-page-node-id="OA0EAD9QSYeaPCPCQ1xVGZ" class="desc">标准公式 → 合同单价；减免租 → 让利单价；减中介费 → 成本单价；退租结算 → 实际单价。单位均为元/㎡·天（不含税），分母统一用<strong>合同面积 contract_area</strong>（历史合同无合同面积时回退计租面积）。此为准则更新：分母由计租面积改为合同面积。</p>
+      <div data-page-node-id="bLeAxHZ5BpG09O0fqMpQmx" class="formula">
+<span data-page-node-id="5ghEMEF1XzN6UjFZp1VdSl" class="k">① 合同单价</span> unit_price_contract
+   = 标准公式推算 = 季度租金÷3×12÷365÷<span class="hl">合同面积</span>
+   = price_day ×（计租面积 ÷ 合同面积）
+
+<span data-page-node-id="3yDlfHKx6FGrBGvPEqqVKB" class="k">② 让利单价</span> unit_price_concession
+   = NER ×（计租面积 ÷ 合同面积）
+   = (ΣR − C) ÷ (<span class="hl">合同面积</span> × D)
+
+<span data-page-node-id="jDvF1cN0cVN36lq1G8Gl6a" class="k">③ 成本单价</span> unit_price_cost
+   = ② − (中介费 + 招商服务费) ÷ (<span class="hl">合同面积</span> × D)
+
+<span data-page-node-id="LmsPFjCgym89V0XekLLeOe" class="k">④ 实际单价</span> unit_price_actual
+   = (房租实收 − 佣金 + 违约金 + 让利追回 − 退租扣款)
+     ÷ (<span class="hl">合同面积</span> × <span data-page-node-id="0lHBGAxNBLxUufIfChq6M3" class="hl">实际占用天数</span>)
+
+<span class="c">统一约定：</span>
+A = 分母面积 = <span class="hl">合同面积 contract_area</span>（手动录入）；无合同面积的历史合同回退计租面积 area
+①② 原始单价（price_day / ner）由 rent_engine 按计租面积算出，乘「计租面积 ÷ 合同面积」系数换算到合同面积口径
+D = 合同总天数 = 到期日 − <span data-page-node-id="3PFnxrNYFqeUGTJcimgLMb" class="hl">生效日</span> + 1
+实际占用天数 = 实际退租日 − <span data-page-node-id="YXCpkJhUeAo0nBh46D0Sx9" class="hl">生效日</span> + 1
+佣金红冲单金额为负，直接相加即自动抵减
+分母 ≤ 0 时返回 0，不抛异常；结果 q4（4 位小数）
+      </div>
+      <div data-page-node-id="LNTCcEDxokgqM6MTimmW6M" class="box green"><span data-page-node-id="0JiT9Jrchpeae2DdiQCbIA" class="bt">★ 统一口径：A = 合同面积，D 起算日 = 生效日</span>四级单价的分母面积全部统一为<strong>合同面积 contract_area</strong>（①②③④，历史合同无合同面积时回退计租面积）；天数口径全部统一为<strong data-page-node-id="oPhhDEoBBicSkr9SFTSy4M">生效日</strong>起算。旧数据无生效日时兼容回退起租日。注意：租金应收 / 应收计划 / NER 仍按<strong>计租面积</strong>计算，四级单价是独立的分析口径。</div>
+      <h3 data-page-node-id="CGWLRWbLECyGyvtv3ltpgg">写入时机</h3>
+      <table data-page-node-id="6EUAEehdzlDM0nBf3Em7DB">
+        <tbody><tr data-page-node-id="yGGWidMeOJjwzajeCjM9qS"><th data-page-node-id="hA3YSNQIJgvgmPNgzlKBXb">级别</th><th data-page-node-id="xHMQD26EEuMXPlCtsWMJXv">触发时机</th><th data-page-node-id="H7yDXX5BdgIoU8HwEvh40y">关联动作</th></tr>
+        <tr data-page-node-id="acBGCCaw263z4E9IMqoN4j"><td data-page-node-id="cHZAEbe6eBAdBEqxn8WhBS">① ② ③</td><td data-page-node-id="rZHu9uJ4GDWEk1EeIIBY82">合同创建 / 编辑（价格·合同面积·计租面积·生效日·租期变动）</td><td data-page-node-id="YVdOEXz82dEuI3R3XC056j"><code data-page-node-id="Ski8HTqwJIpP8qxxTlZhoJ" data-pnid-children="J21WWnIuGB0UbYaXz27aKS">recalc_unit_prices()</code></td></tr>
+        <tr data-page-node-id="fSBKbBxjsYNw05XH5YS5OQ"><td data-page-node-id="PH7JPIgb854ohFo80b9cBo">③ 重算</td><td data-page-node-id="YxE5hFDSTxpAKFdxFKGaNO">佣金计提 / 红冲</td><td data-page-node-id="MFwPvDNeWGM2JWvqVycB05"><code data-page-node-id="rKtRp06CBm2F3peo1BAo9o" data-pnid-children="MmccPwBtZKOXCDLLbWLkNo">recalc_cost_price()</code></td></tr>
+        <tr data-page-node-id="PCwGybFGjwPSUfU8KTGSYy"><td data-page-node-id="a02T1OEUAlIkhdcE4TvJDD">④</td><td data-page-node-id="khFTf85ET18VOJivoD73i3">退租完结（八步完成 + 押金已结）</td><td data-page-node-id="aOJwldC5pRkUDxU5j8D3sY"><code data-page-node-id="fIEd4mloGi4OQIY0cCC7im" data-pnid-children="sXyurBHKhZIwEQXe4tWfNR">settle_actual_unit_price()</code></td></tr>
+      </tbody></table>
+      <h3 data-page-node-id="JIB3P1qUWZz6uiGeB8Wh8k">④ 分子构成说明</h3>
+      <ul data-page-node-id="fl9QeipaIjvG4ZI5S7N15z">
+        <li data-page-node-id="zJXn8fx5Ve2d87x6rE5HrC"><strong data-page-node-id="CsuniWSV2JPiZGgmFSHmm0">房租实收</strong>：房租类未作废应收的已收合计（<code data-page-node-id="5cxIB6J8WSM8lYlkk1G7kb" data-pnid-children="2nKZpBfFsMRSzNljhoH4U1">received</code>）</li>
+        <li data-page-node-id="oBXqAbWCJGU7JUnzDlofdI"><strong data-page-node-id="wfo6S2kpZcbnWGcQpUXgHz">佣金</strong>：中介费 + 招商服务费计提合计（含红冲负数）</li>
+        <li data-page-node-id="aON2YUjYIQrN4Sfez50P9n"><strong data-page-node-id="mD8noqowDKWERrKoqIYWE8">违约金</strong>：退租结算留痕 <code data-page-node-id="nVkPQfKhil4b6iD5Gi0oAL" data-pnid-children="ydTshKwTUJ7LpedJQ33cje">penalty</code>（提前退租 = 3 个月租金）</li>
+        <li data-page-node-id="om2jIQBxmK9r5wjZm97s47"><strong data-page-node-id="1PJFgZHnfiTidCpDCNEBci">让利追回</strong>：结算留痕 <code data-page-node-id="5FN9GOHCEapf8v1fRVFKd1" data-pnid-children="WrD76ybuQzvsOqzMCKAfME">concession_clawback</code>，作为收入项加入</li>
+        <li data-page-node-id="HoT9azEQaBeITot3MSq3MB"><strong data-page-node-id="gcBgbnfbZpl1KQGHvZ6j0I">退租扣款</strong>：押金结算 <code data-page-node-id="t96byzUro4BOBGE4exmrWi" data-pnid-children="2LqyGe7DmE56RErlDIospS">deposit_deduct</code>，支出项减去</li>
+      </ul>
+      <div data-page-node-id="GCuf2UVJTfZNAo1Pqgt0zY" class="src"><b data-page-node-id="xSiSoiNCTMn0gotfFonzrK">来源：</b>domain/unit_price.py · apps/lcm/services.py (_price_area / _area_factor / _price_days / recalc_unit_prices / recalc_cost_price / settle_actual_unit_price) · apps/lcm/views.py · migrations/0025</div>
+    </section>
+
+    <!-- 8 应收账单 -->
+    <section data-page-node-id="VABebRAGw9yw1AuLEtAY7u" id="s8">
+      <h2 data-page-node-id="rp8TX0H1k8aVsijPiuxcp5"><span data-page-node-id="wZwm9OejNKPeeSAqFPcF84" class="num">8</span>应收与账单口径</h2>
+      <p data-page-node-id="4ph5Vpq5GRa7QyBYmwwwQS" class="desc">应收计划按科目拆分；每条房租账单独立生成税金账单。</p>
+      <table data-page-node-id="N5P4hmUoV2pLNCuqkAZZkn">
+        <tbody><tr data-page-node-id="Zv5F8FNFVCwUzRW01KBGFT"><th data-page-node-id="J5qAhHKT7qXh4k0EDB8sVF">项目</th><th data-page-node-id="yY6sMIytqgWtdDhOZ2SxsL">口径</th></tr>
+        <tr data-page-node-id="GRDPeWF8sLURI7qOMJpHRV"><td data-page-node-id="N1alppnZJ32HFBnEI0W3pP">收款科目 CATS</td><td data-page-node-id="y8OJczcRTVDDFRhVXdleU8">房租 · 物业费 · 押金 · 水电费 · 税金 · 风口费 · 其他</td></tr>
+        <tr data-page-node-id="5f417Epx5YU513bpOBH4Tf"><td data-page-node-id="dmKrdZjt7DoQ5K6qu9hboc">账单元数据快照</td><td data-page-node-id="wGOVRXH35YSsRWh0dBVCEx">出账时快照合作主体名称、统一社会信用代码、税率、账号末 4 位</td></tr>
+        <tr data-page-node-id="ptOY97jXPtc2D0YV9fH9gk"><td data-page-node-id="2HuftztKGyk3vGT1D8QHl4">账单号</td><td data-page-node-id="zf99oHnDu2TyxFbPG6M0em"><code data-page-node-id="cwUttHn0e0DyBTOjLnDoPB" data-pnid-children="QoCtEroV2mBKD6p0SNPa9q">BL-YYYYMM-合同号+期号</code>；重生成时冲突自动加 <code data-page-node-id="Steoled7hJLhc4yfTOiuHk" data-pnid-children="UMSffApdph1nTOWBH5E7Hv">-NN</code> 后缀</td></tr>
+        <tr data-page-node-id="62EpLihwOp1qkK4BovSS7d"><td data-page-node-id="bIPrPYL9ZwN2IC1BkoovFc">未收金额</td><td data-page-node-id="kdV5qIadaVKPSuKb906Yyo"><code data-page-node-id="bAJAzp7PDxNpNKMDSKunA0" data-pnid-children="pAcnZU2F5GVusjZzR2opfe">outstanding = amount − received</code></td></tr>
+        <tr data-page-node-id="tWIuDmpfgLJvUDFLbQi4N1"><td data-page-node-id="du1K1ybcRfxsxOigEpyvzH">作废</td><td data-page-node-id="xHh6551pY7tHaysG0STesg">标记 <code data-page-node-id="pquIFgrNka8F8kd0YugeH0" data-pnid-children="FZGMIaaBhmwqP5U4YRPRDk">void=True</code>，不物理删除；作废房租账单同步作废税金账单</td></tr>
+        <tr data-page-node-id="OT4t0gtPR7JMxNyGzVigvt"><td data-page-node-id="GzMTaFT9aEJ7sCuQL2zESy">生成范围</td><td data-page-node-id="MDe9fs0fTLDxlVwi8Mnh1p">租金按生效日~到期日；物业费按物业起止日；押金按付款方式生成；两条现金流独立</td></tr>
+      </tbody></table>
+      <h3 data-page-node-id="JOm4EgrR45Eii0ve5crcwf">账单状态判定（receivable_item）</h3>
+      <div data-page-node-id="a8Xi7hKESbx0d1fJfFbQ3m" class="formula">
+逾期天数 = max( 今天 − 应付日 − 宽限天数 , 0 )  <span data-page-node-id="xMHxbDjJLjSaEvCM7SeX4m" class="c">// 仅当未收 &gt; 0</span>
+received ≥ amount      → <span data-page-node-id="th9tP1Yx3PaH9cWLLDypGb" class="hl">已核销 paid</span>
+未收&gt;0 且 逾期天数&gt;0 → <span data-page-node-id="kRu4k5WTj4tCa7oPnlBR3E" class="hl">逾期 overdue</span>
+0 &lt; received &lt; amount → <span data-page-node-id="cc2epnVOgal7LBFsQsXiSr" class="hl">部分核销 partial</span>
+其余                   → <span data-page-node-id="ECPIT18zezNSecNhaejpfG" class="hl">待核销 pending</span>
+      </div>
+      <div data-page-node-id="65pnJCXCP5KEE89yny2t66" class="src"><b data-page-node-id="Y5anY58ZMi2hMZUiGJs6xH">来源：</b>apps/lcm/services.py (receivable_item) · apps/lcm/views.py (PaymentPlanView) · apps/lcm/constants.py</div>
+    </section>
+
+    <!-- 9 核销红冲 -->
+    <section data-page-node-id="LsLVIyfNifgnl5YxYreyOP" id="s9">
+      <h2 data-page-node-id="vK3dik9aJBGIWYpRIelsDO"><span data-page-node-id="MOMT4wtyImxntLZYxaQMd2" class="num">9</span>核销与红冲口径</h2>
+      <p data-page-node-id="npHr1uBKJ7VU0NFchIivDx" class="desc">核销流水只增不改；更正走负数红冲，不物理删除。</p>
+      <div data-page-node-id="ZFgeMc9qFpANYxYbpJOa1r" class="box blue"><span data-page-node-id="2Y5sBkaP1Z2xJIHATmwDC1" class="bt">核销（WriteOff）</span>
+        金额须 &gt; 0 且 ≤ 未收余额（超额阻断）；核销后回写 <code data-page-node-id="JK0RVDyvT0unlIiYF617WH" data-pnid-children="65Am5MRfADfIatuED0f2uX">received</code> 与 <code data-page-node-id="SsDYebmBM9MUPmHvv71W9W" data-pnid-children="WcYOS8C9zxYWfTTGegG72D">paid_date</code>，并追加一条 Receipt 流水；支持幂等。
+      </div>
+      <div data-page-node-id="coobqBAnOAvGt7zhk8ykh3" class="box orange"><span data-page-node-id="ZuJELf6GeIUMFP7Dj3iLhk" class="bt">红冲（ReceiptReverse）</span>
+        <ul data-page-node-id="CfYBDyxRKKp9OQEowW6iH0">
+          <li data-page-node-id="ABaVsibnKhvKvVcxiIFytC">对原收款记录追加一条<strong data-page-node-id="6wWeqWIy8LX2YrDUDobMox">等额负数</strong>记录，原记录不改不删</li>
+          <li data-page-node-id="x21EE1DsuoHrwBEqSMlamm">须填写原因；一笔收款只能冲一次；红冲记录本身不可再冲</li>
+          <li data-page-node-id="4gAdR2UaH9HfzphGdBKC5Y">回写应收已收金额（<code data-page-node-id="LYbn2DGcaNC9N2owry1SUu" data-pnid-children="BglYBkTAD0eadoPXrqQxrK">received −= 原额</code>），为负则阻断</li>
+          <li data-page-node-id="PI1wWYsumlSjlTiy88jWCz"><code data-page-node-id="0Y9tGkhKKczYdBuVr7RCzK" data-pnid-children="S3Y7ahHj88W9GVYh4GVdGk">paid_date</code> 回退到最近一笔仍有效的正数收款日期</li>
+        </ul>
+      </div>
+      <div data-page-node-id="Ue6KHZaiGI7KRgKfFkIhxM" class="src"><b data-page-node-id="D1Iz7FlwOjyeQYyK3Jhbbz">来源：</b>apps/lcm/views.py (WriteOffView / ReceiptReverseView) · models.py (Receipt.reverses)</div>
+    </section>
+
+    <!-- 10 税金 -->
+    <section data-page-node-id="ZtZjAW7U3IG0pMCWkuICxP" id="s10">
+      <h2 data-page-node-id="fVLpblyA6DrhQyaT15hI2v"><span data-page-node-id="xNWC4ITADxHrZAfk4IFgFG" class="num">10</span>税金与开票口径</h2>
+      <p data-page-node-id="63Un0Uq5mqAmGh3bCBhJKQ" class="desc">金额固定不含税，税金单独出账，不改变主体金额。</p>
+      <div data-page-node-id="lYzJEEQZer7jcGem8CwZ4l" class="formula">
+税金账单金额 = 房租账单金额 × 税率快照
+      </div>
+      <table data-page-node-id="xAXAEMlBDVVO0HmTpfqwM0">
+        <tbody><tr data-page-node-id="gNUnNgOoKEWzHcE1hi3Vm7"><th data-page-node-id="AIKHeEUZFnteiSC7te3V8B">规则</th><th data-page-node-id="dGBEuSsELQRIqVFrPEPPha">口径</th></tr>
+        <tr data-page-node-id="XEE5ApSAmFUAZtdoosEcNX"><td data-page-node-id="lnH1WFKYDjYAsroleFSMYS">是否开票</td><td data-page-node-id="RQALLXoaN0r0qhyQUIjuUB">默认「是」；开票时按所选税率；不开票时税率固定 0%</td></tr>
+        <tr data-page-node-id="CT1CkPg7GYWS8ME92yQMoG"><td data-page-node-id="gQ5f346pcR5Uy2l7BApkkG">税率来源</td><td data-page-node-id="IEkBfrRRB69jRh3ceYyIct">独立税率字典（覆盖主体默认税率）；停用后新合同不可选，历史账单不受影响</td></tr>
+        <tr data-page-node-id="3MWUbKQY7bcwFWGnwuqNmq"><td data-page-node-id="BVFjq6cSqVDLZEaxec0Av4">不生成条件</td><td data-page-node-id="MTGsDVUFjSjuZ1WoLib7Cn">税率为 0 / 空，或非「房租」科目 → 不生成税金账单</td></tr>
+        <tr data-page-node-id="wjDtSHWUz31CFb4yFPaiVq"><td data-page-node-id="m5kReJhbIwInzWbGxeOYdp">同步</td><td data-page-node-id="Nx5Glp2Avlu6EHjLwKI8CI">房租账单改价 / 改期 / 改科目 → 同步更新对应税金账单；金额降为 0 则作废</td></tr>
+      </tbody></table>
+      <div data-page-node-id="Ruoijx1oIEa675BU0eaNLp" class="src"><b data-page-node-id="JPnYVEVYycGzAZ9JfBX0jN">来源：</b>apps/lcm/billing.py (tax_amount / create_tax_bill / sync_tax_bill) · apps/lcm/views.py (税率处理)</div>
+    </section>
+
+    <!-- 11 佣金应付 -->
+    <section data-page-node-id="iUErjI65qF4AsPKcYfTv1o" id="s11">
+      <h2 data-page-node-id="R9Zz8wlb8FY5DnrVZIgRMJ"><span data-page-node-id="Rp58rzfC0BxaU23Lh4XLWx" class="num">11</span>佣金与应付台账口径</h2>
+      <p data-page-node-id="lEUQCrodAvUu2JZurPtUAF" class="desc">一单一费，独立出单；计提后进入应付台账核销。</p>
+      <div class="box blue"><span class="bt">应付台账列口径</span>列序：<b>应付编号 / 类型 / 计提单 / 收款人 / 科目 / 计提时间 / 应付 / 已付 / 未付 / 状态 / 操作</b>。台账含两类单据，以<b>类型</b>（<code>佣金计提 / 押金退还</code>）区分：<b>佣金计提单</b>（<code>settle_no</code> 为 <code>CS…</code>、收款人为中介 / 渠道、科目为中介费 / 招商服务费），以及<b>押金退款单</b>（<code>settle_no</code> 为 <code>TK…</code>、收款人为承租人、科目为押金退还、退租结算时自动生成）。<b>应付编号</b>（<code>payable_no</code>）独立于单号，格式 <code>PY-YYYYMM-XXXX</code>（按年月顺序递增，两类单据共用同一序列，红冲亦各出一号）；核销弹窗与接口以该行单号定位，操作对佣金显示「核销」、对退款单显示「登记退款」。</div>
+      <h3 data-page-node-id="hO7Fu4u41iEWtAWpbPvPGv">计提条件与公式</h3>
+      <div data-page-node-id="5Z6AXF2AVTML9w9UDP5d5k" class="box red"><span data-page-node-id="fAVfiDS6Y8q0BG5W2raVrw" class="bt">前置校验</span>仅允许「客户获客渠道绑定中介 = 合同成交渠道」的非草稿合同计提；同一合同同一费用只能计提一次（一单一费）。</div>
+      <div data-page-node-id="syzYrbOWe4bbofdSNSOqMZ" class="formula">
+<span data-page-node-id="0PnNPDOE88UYSh9zwBsFsJ" class="k">中介费</span> = 月租金 × 月数
+   首签月数 = 中介独立配置 <span data-page-node-id="sbgGacKb23YEH8aUPhHdnS" class="v">fee_months</span>（默认 1.5）
+   续约月数 = fee_months × <span data-page-node-id="Lmc5KrboFcgYwd88BnG8zw" class="v">fee_renew_pct</span>（默认 50%）
+
+<span data-page-node-id="VYDoRsifNNRLH42WtDhEvA" class="k">招商服务费</span> = NER × 面积 × 天数
+   天数 = 中介独立配置（首签 svc_first / 续约 svc_renew）
+
+<span data-page-node-id="HeqGPWF8gLttMKEsnDFLuc" class="k">首签判定</span>：距上份合同结束 &gt; <span data-page-node-id="RBxrKToJ0PCubtezg2pTf8" class="v">gap_days</span>（默认 90 天）→ 须人工二选一留痕
+
+<span data-page-node-id="CmvLBBGxLYOKVI5wwujpcO" class="k">红冲冲回</span> = − 原佣金 × 未履约月数 ÷ 总月数
+      </div>
+      <h3 data-page-node-id="VU6DZxGCc4sWiAFwOZ9WGS">应付状态映射</h3>
+      <table data-page-node-id="J3FG5IhUwGSmlBhtW3bRvH">
+        <tbody><tr data-page-node-id="J6yRPIEM3JrpTN6uC7JEKV"><th data-page-node-id="i9qVJ1SKqymPFjD1Mud1gF">佣金单内部状态</th><th data-page-node-id="OPMKUDFpuUAN4GF2lOc4f3">应付台账展示</th></tr>
+        <tr data-page-node-id="UEPjADfhWEFQc9L1viaPbV"><td data-page-node-id="kkkwDzGKHAv20z0KQnvSxF">待确认</td><td data-page-node-id="EKj0JEKR3WXaBhOpXHp4hR">待确认</td></tr>
+        <tr data-page-node-id="Jn7K1B1JG1LVjbWrU7gYer"><td data-page-node-id="O2mVM2SWW8Akb29vdBedNk">待结算</td><td data-page-node-id="akFtUy5TwH9ukun1UYYJ7F">待核销</td></tr>
+        <tr data-page-node-id="uOnOaLyw8zJrcx392ox6rC"><td data-page-node-id="ehUTT0PBYvAzRvAZGBKK2t">部分</td><td data-page-node-id="jkeB1mfI1K1HTN3UePNfh0">部分核销</td></tr>
+        <tr data-page-node-id="Hap9FVGBYLqr5KsBXDpMnR"><td data-page-node-id="yyWiUjEFwFKjU3ThhcoRz9">结清</td><td data-page-node-id="pNjNNRS7DbKkJXj01mMSuq">已核销</td></tr>
+        <tr data-page-node-id="fwyOqH2LBR4xLzGbA2wFzM"><td data-page-node-id="lD91bIXNdKSLemQ5iGfFQC">作废 / 冲回单</td><td data-page-node-id="4us83BtAr6WRqcgGFEVqwJ">作废 / 冲回（不可核销）</td></tr>
+      </tbody></table>
+      <div data-page-node-id="HB9HBjENLeTfu8UQbw0Cxm" class="box blue"><span data-page-node-id="mznPjqkeM52QICiPdEyAOO" class="bt">计提日期</span>新单取创建日；历史单回退到结算日或合同起租日。佣金计提 / 红冲均触发③成本单价重算。</div>
+      <div class="box orange"><span class="bt">确认 / 撤销</span>计提单操作仅「确认」（待确认 → 待结算）与「撤销」（待结算 → 待确认）；核销统一在应付台账登记。一旦应付台账已有核销（paid&gt;0 或存在核销流水，即「部分 / 结清」），不可撤回撤销，须走红冲更正。</div>
+      <div class="box orange"><span class="bt">金额纠错闭环（状态不变）</span>金额有误时在「待确认」状态下纠正，不新增状态、不删单：<b>招商</b>（只读 + 反馈）对「待确认」单反馈金额错误，填异议原因，记录操作人与时间（<code>commission.feedback</code>）；<b>财务</b>据此更正金额（<code>receivable.manage</code>），须先有招商异议、金额&gt;0、原因必填，留存计提原金额 <code>amount_original</code> 与更正前后值 + 操作人并写审计，同时触发③成本单价重算；更正后仍为「待确认」，再由财务确认进入待结算。已核销（部分 / 结清）不可反馈 / 更正 / 撤销，须走红冲。招商无计提 / 确认 / 更正权限。</div>
+      <div data-page-node-id="bYXpchWFrptZprtiDET9la" class="src"><b data-page-node-id="BGtUuEJoNi2JvcfS2jWu2r">来源：</b>domain/commission_engine.py · apps/lcm/views.py (CommissionsView / PayablesView / _accrual_date) · models.py (Agent 费率配置)</div>
+    </section>
+
+    <!-- 12 退租结算 -->
+    <section data-page-node-id="dcSVXEOn7kkm1LFmdvZQEZ" id="s12">
+      <h2 data-page-node-id="7YiY5DGXpwb5z0Lf7UpEZT"><span data-page-node-id="ktTh0wIVtwFo2MwanASpzO" class="num">12</span>退租结算口径</h2>
+      <p data-page-node-id="EbzFUBaZ6ZSe8ztvyALMda" class="desc">八步流程，抵扣顺序固化，完结才释放房源并生成④实际单价。</p>
+      <h3 data-page-node-id="8tg0ovQ4GspPm67aziaHFE">八步流程</h3>
+      <div data-page-node-id="CV4CuLJmSOYjuYntPE73Nt" class="flow">
+        <span data-page-node-id="8zvfQoiwSfK4nVCwf5FxJL" class="n">1 受理立案</span><span data-page-node-id="bsdmcDmkncVYfSg4GZYOR1" class="ar">→</span><span data-page-node-id="3NlPaSw7clGIYiYEEGtj6C" class="n">2 费用测算</span><span data-page-node-id="oebdrVotVa6zLENvprpOwr" class="ar">→</span>
+        <span data-page-node-id="wW7eXUBRavZwf3vm8vXdHM" class="n">3 协商签署</span><span data-page-node-id="E6t1UkypmvdeRI9xfDUxBv" class="ar">→</span><span data-page-node-id="ExUpe8b33827jxDbtu36p0" class="n">4 现场验收</span><span data-page-node-id="Pw2b2zxHANr8x38C4etSmJ" class="ar">→</span>
+        <span data-page-node-id="rps9djV1wr1SxfZ0VxufU6" class="n">5 费用结清</span><span data-page-node-id="U92vKKBqiIuM5r7qvB82e7" class="ar">→</span><span data-page-node-id="KL6st7EEuwWrVmYUiHV2Fn" class="n">6 押金处理</span><span data-page-node-id="ZLqUCLiApklu5iEXBCBa6N" class="ar">→</span>
+        <span data-page-node-id="GsUQDMTMddCHiTsGsDE4iC" class="n">7 房屋交还</span><span data-page-node-id="f2ex4mZAxTL1GE6Lx3McC3" class="ar">→</span><span data-page-node-id="oHwLnn3kK0sliNXHehDBgW" class="n">8 归档释放</span>
+      </div>
+      <h3 data-page-node-id="tdMAZDIMMKzPcri1Wp1S1D">结算公式</h3>
+      <div data-page-node-id="iUo7FkAAPU74SG3u5O71ib" class="formula">
+抵扣顺序：<span data-page-node-id="UbdY3lKnDqlgdOxdGp7duJ" class="hl">费用 → 违约金 → 租金 → 损害赔偿</span>
+违约金（提前退租）= 月租金 × 3
+占用费 = 日租金 × <span data-page-node-id="JyKVa55C3ODICMZLNe9Hcp" class="v">1.5</span> × 超期天数
+应扣合计 = 欠费+滞纳金 + 违约金 + 让利追回 + 占用费 + 水电费
+押金余额 = 押金 − 应扣合计
+方向   = 余额&gt;0 应退 / &lt;0 应补缴 / =0 两清
+退款时限 = 验收日后 <span data-page-node-id="C0SF8YXJGmyYoT0SYVrghJ" class="hl">15 个工作日</span>
+      </div>
+      <div data-page-node-id="Ty13wpeKvSYXWGGEzdxFDz" class="box green"><span data-page-node-id="TOu9plF6tjRsoi2KEji3tR" class="bt">完结闸门</span>八步全部完成 + 押金已结算，方可完结；完结时写入④实际单价、释放房源（状态置空置）、合同转「已终止」。</div>
+      <div data-page-node-id="Eus22lY4p8X8CIlvtC1dRx" class="box orange"><span data-page-node-id="w5mQRt6kHevzFaCdGOtmcf" class="bt">押金扣项留痕</span>每一扣项须有依据（账单号 / 照片）；扣款合计写入结算留痕，供④实际单价扣减。</div>
+      <div class="box green"><span class="bt">押金退还资金闭环（结算时自动生成）</span>押金结算落账时，按<b>最终余额 = 押金 − 应扣合计 − 本次押金扣项</b>自动开单，对同一退租单幂等（不重复生成）：<br />
+        · <b>应退（余额 &gt; 0）</b>→ 生成独立<b>押金退款单</b>（<code>refund_no</code> 为 <code>TK-YYYY-NNN</code>，应付编号 <code>PY-YYYYMM-XXXX</code>），进入【应付台账】类型「押金退还」，可在该页「登记退款」核销（弹窗预填应退余额、可改小作部分退款、强校验不超额），退款流水只增不改、更正走红冲；<br />
+        · <b>应补缴（余额 &lt; 0）</b>→ 生成<b>应收补缴账单</b>（<code>BL-YYYYMM-S…</code>，科目「押金」），进入【应收台账】收款核销；<br />
+        · <b>两清（余额 = 0）</b>→ 不开单。<br />
+        退款单为独立模型（<code>DepositRefund</code> + <code>DepositRefundPayment</code>），与佣金计提单物理隔离，<b>不参与三级单价 / ④实际单价的佣金口径重算</b>；押金「收」走应收台账、「退」走应付台账，形成收退双向资金闭环、全程审计可追溯。</div>
+      <div data-page-node-id="pJCfW5wPnOkHbe0hRFnsqy" class="src"><b data-page-node-id="oKebNDOLYXyMHl07xUP64W">来源：</b>domain/settlement_engine.py · apps/lcm/views.py (ExitSettlementView / ExitDepositView / ExitCloseView)</div>
+    </section>
+
+    <!-- 13 变更 -->
+    <section data-page-node-id="wSr1VlCBCZpVV6UAKt7p3Q" id="s13">
+      <h2 data-page-node-id="z785lj0kEHVa3Sp9Z3H5qW"><span data-page-node-id="fOYQdnVVIwvUqxY3TAjoqg" class="num">13</span>变更管理口径</h2>
+      <p data-page-node-id="M2HXBYSJDlDNNPbGzG3lIg" class="desc">补充协议式变更：只新增不覆盖历史，申请人不得审批自己的变更。</p>
+      <div data-page-node-id="LLxlpFVhF4rC7ApST5JkAy" class="formula">
+合同最终状态 = 首签 + 全部已生效变更
+变更类型 = <span data-page-node-id="y1CXCugcnEsLXWcdTP0PRF" class="hl">租金 / 租期 / 付款 / 用途 / 面积 / 主体</span>
+生效前提 = 有补充协议编号（无编号不得生效）且审批通过
+      </div>
+      <div data-page-node-id="iwQdROFaLqz3QdC7g8AazM" class="box red"><span data-page-node-id="ty1HVnP0GwIBWOilHKElS4" class="bt">保护原则</span>已核销期次（<code data-page-node-id="NMq3VI8f4zITEXA653RAeS" data-pnid-children="oJQeRqtGOowii1lKxOOLlQ">received &gt; 0</code>）永不被改写——变更只影响未核销的未来期次；冲突则整笔变更拒绝并回滚。</div>
+      <table data-page-node-id="V6wKGeUzDHw3gU0Buliowh">
+        <tbody><tr data-page-node-id="8lgsysQ3lkcPdrrC64yeDk"><th data-page-node-id="4bFwRycf33o4biuNjBmKuj">变更类型</th><th data-page-node-id="z0Rg0wF7HyGw6S161NoZ9I">联动处理</th></tr>
+        <tr data-page-node-id="gqOrxB8DIqEfxQlo0DVIJc"><td data-page-node-id="0Mo6l0QN9ETy8M66FnX3lf">租金</td><td data-page-node-id="XbZOviDegy6yKllsTSB8hj">重算日单价与未来期次金额，NER / 让利率清空待重新测算</td></tr>
+        <tr data-page-node-id="Q7yHCC5hkRDjuOy4Bduc3P"><td data-page-node-id="h9cwKRKVg1723p5U6sIyIs">面积</td><td data-page-node-id="8M3ZftnuPJyjtNHBqSZoyJ">按价保护，重算月租金与账单，校验主房号面积下限</td></tr>
+        <tr data-page-node-id="yeQblIP5H7MKyLeYHfYEPL"><td data-page-node-id="BRvVKYCTOrDWY9VoGNpzoP">租期</td><td data-page-node-id="hTWBAz6x1jFpPyFipaQLfv">到期后补生成新期次；提前则作废未核销多余额度</td></tr>
+        <tr data-page-node-id="aXmN4CE35IrsehrQKEmXf9"><td data-page-node-id="lXeYKWBNwu95lLovgseENJ">付款 / 用途 / 主体</td><td data-page-node-id="70gv8efToFZ1Rszn9cd4Lo">记录前后对照，影响后续出账口径</td></tr>
+      </tbody></table>
+      <div data-page-node-id="xPnY6YNFVUEsxkjff2SEGV" class="src"><b data-page-node-id="etFjafMSCTqwEPGJN9l00T">来源：</b>apps/lcm/changes.py · apps/lcm/views_changes.py · models.py (Change)</div>
+    </section>
+
+    <!-- 14 状态机 -->
+    <section data-page-node-id="vfbJAiJoN3O1hfUhG6CxOK" id="s14">
+      <h2 data-page-node-id="kJmqA7xD59oS7E70jQTKvt"><span data-page-node-id="ZuJdyegr3z0GhCcEbAKz6x" class="num">14</span>合同状态机口径</h2>
+      <p data-page-node-id="PdZD4NMfw8koDkTpXyZwRC" class="desc">八态，退租 / 终止由退租单流程驱动。</p>
+      <div data-page-node-id="6hjvDv4lF3qTKxaR6cDBNe" class="flow">
+        <span data-page-node-id="qxDuG1AJIHkZoUujqhe60Q" class="n">草稿 draft</span><span data-page-node-id="B5yqwNixu0JTcTHOHsgOCg" class="ar">→</span>
+        <span data-page-node-id="CTfWmdn9pl4tkTBEd3BUYJ" class="n">待签约 pending_sign</span><span data-page-node-id="mKGJm1o0E21WXtEc5meOfA" class="ar">→</span>
+        <span data-page-node-id="E5lCKaxRyBpOBcnhXWvm99" class="n">已签约 signed</span><span data-page-node-id="DaiUWbVDktEWTGw0cfiEgc" class="ar">→</span>
+        <span data-page-node-id="CmUdLQrHDiBnyDQWYaUkU9" class="n">在租 leasing</span><span data-page-node-id="HT7abM737BYHYPhZobFqXL" class="ar">→</span>
+        <span data-page-node-id="eH8CxxNwAyzx7ve1FDSBU8" class="n">已到期 expired</span><span data-page-node-id="Rix4fFJi97YQmRue2ecsaZ" class="ar">→</span>
+        <span data-page-node-id="rsW2reMaeAcAlpTBO9ildf" class="n">退租中 vacating</span><span data-page-node-id="Htv9Q44oNOr5nBlaASZYAK" class="ar">→</span>
+        <span data-page-node-id="j9xo87g1nInU3ZAQQ6UtOw" class="n">已终止 terminated</span>
+      </div>
+      <table data-page-node-id="j6T2PlmhHVHwfSf35mBxVX">
+        <tbody><tr data-page-node-id="K8tB8CoEPXUERaSmZg5G7l"><th data-page-node-id="UXWNafs7nAkucIhrkMFzvj">状态</th><th data-page-node-id="LKFqVc9q4c8fGs2VxBq7Ec">中文</th><th data-page-node-id="kPNzuyNST5GLsOLvAnWlR0">占用房源</th><th data-page-node-id="7uBd1RXyJq57ghzmKF3zc9">可出账</th></tr>
+        <tr data-page-node-id="2Irztzl7db0DPG0XeaGley"><td data-page-node-id="Mq6DQGofvO4Kzqw29BdFlC">signed / leasing / amended / expired / vacating</td><td data-page-node-id="6EeOI2LNqsQjLfdjRVTpc7">已签约 / 在租 / 已变更 / 已到期 / 退租中</td><td data-page-node-id="cj0PI953IHhPKvCcuwkyfM">是</td><td data-page-node-id="t7ptk7yyiMhBEZqDbdwba2">仅 leasing / amended</td></tr>
+        <tr data-page-node-id="PVSkB7WDmZj20vxSoin3iC"><td data-page-node-id="xw6oiKjxwP4wUqhxdT5dHQ">draft / pending_sign / terminated</td><td data-page-node-id="fkEPaKlOXnlZs3FYroNWYk">草稿 / 待签约 / 已终止</td><td data-page-node-id="c24ERpWE29BtdE4faWBMpr">否</td><td data-page-node-id="R2vyv87p9wFQIJ2KXjXvE7">否</td></tr>
+      </tbody></table>
+      <div data-page-node-id="79EocPJl5pRImEa4CCYNVO" class="box blue"><span data-page-node-id="lEWgEzoZRpTeTVBxLY2pol" class="bt">特殊流转</span><code data-page-node-id="tFotv0qm0LF2eUaAXrGCM6" data-pnid-children="A2z2pvFEkzciPsfpdoWkCU">leasing ⇄ amended</code>（变更生效 / 变更期结束）；取消退租时 <code data-page-node-id="1og0FipA8iHlnV6DccYb5K" data-pnid-children="dxIwsHGV3Geib1HCAIlCBt">vacating → prev_lc</code> 直接回退，不受常规流转表限制。</div>
+      <div data-page-node-id="V34KTetDrMw7IzBi8L4KsT" class="src"><b data-page-node-id="ogPFbGwBogs3c6aBdfL3su">来源：</b>domain/state_machine.py · frontend/src/lib/format.ts (LC / NEXT_LC)</div>
+    </section>
+
+    <!-- 15 概览KPI -->
+    <section data-page-node-id="wGQaSDxW8p6iHsNNbcxkbG" id="s15">
+      <h2 data-page-node-id="a37PptwK669WKQANvlllcM"><span data-page-node-id="TXYzsUT8kRBYTBS2HPuG8J" class="num">15</span>概览 KPI 口径</h2>
+      <p data-page-node-id="3oxc2ED1nKPgxPQk5K2fh7" class="desc">所有 KPI 与图表按同一统计区间联动，默认「今年」。</p>
+      <table data-page-node-id="GrWBiNCGWHlTcCPan0DM9w">
+        <tbody><tr data-page-node-id="FZ58iGLNl4yhrMqcmn9QtL"><th data-page-node-id="1Om3WYvYX9zYf5NW4pLzNb">KPI</th><th data-page-node-id="enUWMqYK0HlZjZhz9H6HmV">口径</th></tr>
+        <tr data-page-node-id="P3YXUzUPXHRDuvHqACrmoD"><td data-page-node-id="mUMMiEHDmmmtbQEcuopbuH">统计区间</td><td data-page-node-id="D8czTXVVSHZs0pIMpIRNYk">预设：本月 / 近3月 / 近6月 / 今年（默认）/ 全部 / 自定义；非自定义终点均为今天</td></tr>
+        <tr data-page-node-id="BkptyW81IqLLNNhc8xDpXH"><td data-page-node-id="5cJbCMfO0JWfAz8qpkh61A">在租合同</td><td data-page-node-id="AKLkviwcANWLabD3Ejai0N">履约期（起租日~到期日）与区间相交，且状态为 leasing / amended</td></tr>
+        <tr data-page-node-id="vaveVnVFcm8M5Sn8sGwUsQ"><td data-page-node-id="3AlafHTwO0fAE6vReysGtV">在租面积</td><td data-page-node-id="Y8rdCS5dH2dtQNA46DRq9Y">同期在租合同的计租面积合计</td></tr>
+        <tr data-page-node-id="SqyEQzkwdQK7ICtlMbkvoX"><td data-page-node-id="jFJHNrjOr34oyXo384tNkB">区间应收</td><td data-page-node-id="SFC01AsoT5dNAIF8IXrcSP">应付日落在区间内的账单 <code data-page-node-id="pfsF04wmblXushJsMCwAuw" data-pnid-children="zn9CzwIVCNvkVX4vc6Iqu6">amount</code> 合计（不含税）</td></tr>
+        <tr data-page-node-id="qGBozO5FD0qP5x5630hlH5"><td data-page-node-id="pC6QrAnKYUuY4QSQPomLfQ">区间未收</td><td data-page-node-id="UIHlFlTSABbkEVC4kS9gNF">同期账单 <code data-page-node-id="spdwMuLnXMEXTBktvPIKxp" data-pnid-children="kxZPEDHk09C9azU17PVkw9">outstanding</code> 合计；逾期笔数单列</td></tr>
+        <tr data-page-node-id="D2xoHAKMpoTYHQtt3TaAmI"><td data-page-node-id="SSTJoGwY2ktjd6dcc9M4DA">回收率</td><td data-page-node-id="k9z1ggIHFdeHler6BGjwYc">区间实收 ÷ 区间应收</td></tr>
+        <tr data-page-node-id="KJ2sBwWJNLG32iVMzQsF7s"><td data-page-node-id="OnpeLwsftnHhKP05PLDyRH">出租率</td><td data-page-node-id="eE3UbCePyQoQJv81oQ2QI4">（在租 + 退租中）房源数 ÷ 房源总数</td></tr>
+        <tr data-page-node-id="nXnuMbXjusTkel9oFvXEZ5"><td data-page-node-id="KKdtJguBlw5WK6IYNPEHXK">月度趋势</td><td data-page-node-id="HTn2xxMQ1wsnfGQmvTPIgn">按应付日归集应收/实收，最多保留最后 12 个月</td></tr>
+      </tbody></table>
+      <div data-page-node-id="Ut6PPpLpYwHDdQd9D9TQTH" class="src"><b data-page-node-id="10R8Lk0qNrishuPZNqB4sQ">来源：</b>frontend/src/lib/overview.ts (resolveRange / summarize) · frontend/src/pages/Overview.vue</div>
+    </section>
+
+    <!-- 16 提醒催收 -->
+    <section data-page-node-id="H37tZYvJCCFDcDwJpOnAg1" id="s16">
+      <h2 data-page-node-id="cQGSFAGjpgIAojrIRKyI2U"><span data-page-node-id="qJxMXqJBmyQag6vZUe6HEQ" class="num">16</span>提醒与催收口径</h2>
+      <p data-page-node-id="rtH8KYTTefXbEAQAErBuol" class="desc">每日 08:00 扫描 12 类关键日期，提前量可配置。</p>
+      <table data-page-node-id="ebB2TZHT8DhAxKOpKeZra4">
+        <tbody><tr data-page-node-id="TH0ZSmUQye2DKXkyCOEUjw"><th data-page-node-id="r1KKf2UtXzP6YwKIjPAHkU">规则</th><th data-page-node-id="M0bQjMiuAv1jwqdfVGDUpE">默认提前量（天）</th><th data-page-node-id="yVmQrYtR17hSpbgGyMz3ig">渠道</th></tr>
+        <tr data-page-node-id="T8mpIM41lnGBWBCH0A2kB7"><td data-page-node-id="z1eBMe4lsEKGQtGy6XsXCO">合同到期</td><td data-page-node-id="Ce1Nqe8N1wvKASFc9W6igK">180 / 90 / 60 / 30</td><td data-page-node-id="tTPsaZRaOlR224nHB8rHQ5">站内 · 小程序</td></tr>
+        <tr data-page-node-id="Hg5HXiBVrDr0KnsFtuckTL"><td data-page-node-id="rE3eqYS9M1eOMQsyYWW9QT">每期租金应付</td><td data-page-node-id="aMsx9sZRmMlVgQoh97wUBM">10</td><td data-page-node-id="HHOH4ReoMrFqEjOCBO9St9">站内 · 小程序</td></tr>
+        <tr data-page-node-id="lcyHKMHNdOzaXlaF7tPoXM"><td data-page-node-id="uD0abtaGLs9kSJD1S3ZfqH">逾期催收</td><td data-page-node-id="K22VPWg7xYUaGLsirYYlcY">1 / 15 / 30</td><td data-page-node-id="cQVqrILHrvAaHIDCR6X1JR">站内 · 小程序</td></tr>
+        <tr data-page-node-id="7F6WwNqx2If2zBCUyqsccK"><td data-page-node-id="vr4fxt6iV3W8dhBmBBvZhT">租金递增生效</td><td data-page-node-id="GD0kOy3ReUzctxfEzEAKUK">30</td><td data-page-node-id="W4uZDhLYxGUe2nrDrtbLdo">站内</td></tr>
+        <tr data-page-node-id="MC4iujmN6y9AFG2ljFodor"><td data-page-node-id="bKR8MAfjf0iREyQ5W2CFOR">免租期结束</td><td data-page-node-id="giQDCfbjE8FqjbAC8tmyvt">15</td><td data-page-node-id="MIQ7uXA26mFaRli5wY9jM3">站内</td></tr>
+        <tr data-page-node-id="DHTz6sS1DmQOryDcP2zXoE"><td data-page-node-id="lFSZhnFUhNhc8IsmmL0LE4">退租交还 / 装修期届满 / 押金补足</td><td data-page-node-id="jCCk3ulmoAtGcnO3FzquU6">7</td><td data-page-node-id="i83SD8FxL0jDTPn8BAvtl5">站内(·小程序)</td></tr>
+        <tr data-page-node-id="QE3U0Bj3hxv8KN7LjEmCKu"><td data-page-node-id="Y9anhu0kCEG3vSs0GgDaMo">押金退还时限</td><td data-page-node-id="6P4OsPm4Y7xee4RRArqEzY">0</td><td data-page-node-id="MhGd3i22ykElurJ6UGfTbF">站内 · 小程序</td></tr>
+        <tr data-page-node-id="DPXE5e2b84LKV6Akzqrrj4"><td data-page-node-id="E4YWNe7NhD4AJg798kLT8v">备案续备 / 保险到期</td><td data-page-node-id="FnpvUHjND486OOjbuIRwnU">30</td><td data-page-node-id="UbLkP9VlI16JqWOZwlfBbE">站内</td></tr>
+        <tr data-page-node-id="THPfwKgeOe6jk563b1eTtk"><td data-page-node-id="TATqXT3rRLSZdPc0sO77KJ">物业调价</td><td data-page-node-id="hWclf9sWuZJKMCmK7RSCHf">60</td><td data-page-node-id="hJwOGTZniRUYeO68gxxWtw">站内</td></tr>
+      </tbody></table>
+      <div data-page-node-id="G8xIfXsAFbpr1FntHAD1gQ" class="box orange"><span data-page-node-id="4ltydKM5q0cVfYFsDCCDsw" class="bt">催收等级</span><code data-page-node-id="K080CZdseaxyM4syw6uRNA" data-pnid-children="isBbO28dFbbzTcSbAz2Dpc">M0</code> 提醒（≤0 天）· <code data-page-node-id="1ScMABZEQIlYW7F31Ty6au" data-pnid-children="eYpKAqp0zmRf7mY1N14Y8o">M1</code> 催告（1–15）· <code data-page-node-id="TD10mn8jeI675FOIM4aF2p" data-pnid-children="mxjy9sdiPW8ZxEg2qaFLMf">M2</code> 约谈（16–30）· <code data-page-node-id="2wDjMEGcRVC6YHl4wVMrGG" data-pnid-children="beRk20rz2QRZqaaA23rxXk">M3</code> 法律（&gt;30）。</div>
+      <div data-page-node-id="KCg14piWTiIDuCnR9X33En" class="src"><b data-page-node-id="aRlJLygAb0HoXG998dpKP4">来源：</b>domain/reminder_engine.py · apps/lcm/views.py (run_scan) · models.py (Reminder unique_together 防重复)</div>
+    </section>
+
+    <!-- 17 字典 -->
+    <section data-page-node-id="dHOb7gL7myDCzVK40oxmBL" id="s17">
+      <h2 data-page-node-id="n7ayrDrhvpCVjgFdLQGAtc"><span data-page-node-id="pnSeCrAtMNX8xCxMSHAXYC" class="num">17</span>字典与常量口径</h2>
+      <p data-page-node-id="Ze400D7LlAYZWkFjMAkdDB" class="desc">基础数据统一维护，前后端共用同一份口径。</p>
+      <table data-page-node-id="UonXgNluBk6Hu2dRb5SCpk">
+        <tbody><tr data-page-node-id="zbQBU4Fcp3W6dNG9kAqT62"><th data-page-node-id="WYAaPAKoRmYp7eX6E93zHM">字典</th><th data-page-node-id="zuZ6yeLKAHGyzC6WXEA5zZ">内容</th><th data-page-node-id="M08qUZDcUbcaLKuzJbbYc1">约束</th></tr>
+        <tr data-page-node-id="IsMW7SQqksIAEExtf1MVIz"><td data-page-node-id="okyxtHpER7rjpGKQXNvvV9">收款科目</td><td data-page-node-id="LorFWxgFJCJPPYMPNDnlID">房租/物业费/押金/水电费/税金/风口费/其他</td><td data-page-node-id="bhUsvvPLV1LJoTruBh75ef">前后端常量一致</td></tr>
+        <tr data-page-node-id="GLnDKjGv8zcOzMkrITCNFJ"><td data-page-node-id="NzKyM8ebXh6JtC4OSzJgYE">付款方式</td><td data-page-node-id="LXcBRUDDjym10noPAZeWoU">押 X 付 Y</td><td data-page-node-id="GYJOQwv1LyaS8ONK2VDlyw">押金月数据此为准；停用后新合同不可选</td></tr>
+        <tr data-page-node-id="zZSFXBYplgdL8l6gbovpXQ"><td data-page-node-id="8Y68nESRk8bLLUU1PwsfuZ">免租处理方式</td><td data-page-node-id="VSNn4jtYjYFpOEQo5xxnWb">front_zero / back_zero / spread</td><td data-page-node-id="mH2J8cqprDXePhiOvLB2Gu">算法内置绑定，仅维护文案与启停</td></tr>
+        <tr data-page-node-id="L93ILVC8fGFCnGS5fst5h8"><td data-page-node-id="SqZXT5Cq5MwxlU89d86ICj">税率字典</td><td data-page-node-id="LQeiQDgzMYSjbnpP4yJPBe">如 T6 = 6%</td><td data-page-node-id="TUBNZrAOqp9Jmh2nTMeELX">停用后新合同不可选，历史快照不变</td></tr>
+        <tr data-page-node-id="FNNxKlbRYz7V9et7KbygMw"><td data-page-node-id="tndR2QQLRXvfA4kfMToA8O">中介费率</td><td data-page-node-id="uiZmUByVKJRvyjPf0IuPMS">fee_months / fee_renew_pct / fee_gap_days</td><td data-page-node-id="3lmSPYkJaNZN2PSyagYW55">每中介独立配置，历史计提单不追溯</td></tr>
+        <tr data-page-node-id="aZDS6Z4LUKAvBlWNEOuUi0"><td data-page-node-id="OpBtei5cBPlsfxY3ujL9Ml">合同模板</td><td data-page-node-id="ydPUQ5wnDBoyxpGOq3RmZR">同一 code 多版本，仅一个启用</td><td data-page-node-id="tWfDgcuSPCMs3Xt5Zi0xqC">Word + 占位符合法性校验，不合格不入库</td></tr>
+      </tbody></table>
+      <div data-page-node-id="hAw7GqKPIgpGyBqAHA5hEF" class="src"><b data-page-node-id="66wMfWbwcxEvVZSGbpypKW">来源：</b>apps/lcm/constants.py · models.py (PayTermsDict / FreeModeDict / TaxRate / Agent / ContractTemplate)</div>
+    </section>
+
+    <!-- 18 留痕安全 -->
+    <section data-page-node-id="5cA0594WVRHUfIyflGWHW6" id="s18">
+      <h2 data-page-node-id="Vqyxm7uPC6nhl7wAPEb5hp"><span data-page-node-id="A8NkqIkLT4TVNp3jD2Pr1c" class="num">18</span>数据留痕与安全口径</h2>
+      <p data-page-node-id="1Q8cys6V8XsqskwKoRn1Ey" class="desc">软删除、只增流水、快照与脱敏并重。</p>
+      <ul data-page-node-id="WtTZ7BbfBOxePBE1F7ETiN">
+        <li data-page-node-id="M4Oa4R23unKRmEzqi5HSCj"><strong data-page-node-id="ICZCScGDhpagIKS3TFBYZm">删除</strong>：一律标记删除（<code data-page-node-id="ZMfJJaWUF6OraPRUG3x7aq" data-pnid-children="ki16dH7VerXal8ETWYYVAX">is_deleted</code> / <code data-page-node-id="eKjxvAgz19wTBbERwa2RA1" data-pnid-children="OO94nABfRUR0nbY2uRFmAt">void</code>），不物理删除；仅草稿合同可删。</li>
+        <li data-page-node-id="JkDL6yrppIK8cSadOjMWRY"><strong data-page-node-id="tow2FzWcrnNwhC1DaN0JzZ">流水</strong>：收款 / 佣金核销流水只增不改，更正走红冲负数记录。</li>
+        <li data-page-node-id="DGOzx2JO6IvVnnuIENkpmu"><strong data-page-node-id="rbvmrdXctn4NlZdtjbLYRu">变更</strong>：合同 = 首签 + 生效变更；变更只新增前后对照，不改历史。</li>
+        <li data-page-node-id="ShhfdLs3JFnvqGd4LAyumW"><strong data-page-node-id="iPGKVeY2tf0gkwJlBEDsdd">快照</strong>：主体名称、税率、账号末 4 位、统一社会信用代码在出账时快照，主数据调整不追溯。</li>
+        <li data-page-node-id="e9KGSi3XpSQmFWPhAEBWrT"><strong data-page-node-id="OgyDWakvGQbM1e5sxF51Fg">文档</strong>：签署版唯一，SHA-256 留证；保存期 ≥ 5 年（默认 10 年），到期只封存不删。</li>
+        <li data-page-node-id="DpCCm7n3Nc9DRwNEIOTj32"><strong data-page-node-id="abhFnWNN5piwdlanUBBAAr">脱敏</strong>：身份证仅存末 4 位、电话脱敏展示、银行卡仅存全文于账号表且对外只回末 4 位。</li>
+        <li data-page-node-id="LAuJ14Y2mcTe2ry4aLPOZp"><strong data-page-node-id="4Wl6KfzmJhuEHhLCRqnykO">审计</strong>：关键操作写 before / after 对照留痕。</li>
+      </ul>
+      <div data-page-node-id="SUaNnHyMQAQkgPaaOVlAHd" class="src"><b data-page-node-id="k5xQr9HG8AuhD56hG6amsO">来源：</b>apps/lcm/models.py · apps/lcm/services.py (mask_account) · apps/core/audit.py</div>
+    </section>
+
+    <!-- 19 权限 -->
+    <section data-page-node-id="5rlzXiZQuLTG59Y7fjeFrb" id="s19">
+      <h2 data-page-node-id="ZjXiFGc7YsdbWKFRDMqkLD"><span data-page-node-id="8CcXweqGMA4rydNOCQz3VM" class="num">19</span>权限口径</h2>
+      <p data-page-node-id="UzazMDSz49AFaJ5S2850lR" class="desc">RBAC 角色权限矩阵，接口级权限映射。</p>
+      <ul data-page-node-id="cgrSyXVQeE0mv7pavCHtAx">
+        <li data-page-node-id="r6dVtq5gdGIHnmvVIRhdka">每个接口通过 <code data-page-node-id="WK2C58BqUajNHg3SinfTKK" data-pnid-children="3ebPThrcq0fhd4JcIuAXC7">perm_map</code> 声明操作所需权限点（如 <code data-page-node-id="YOOWo30AanN6qNCtok31ra" data-pnid-children="y4tLPuaN6MafIRdQKjpqMw">contract.view</code>、<code data-page-node-id="XZfopNQhPo45pBtBDuCxEX" data-pnid-children="9yRvVHpYvFubfFRR2eCCiq">receivable.manage</code>）。</li>
+        <li data-page-node-id="i4tHJNgBc067JAMBNWiPcu">概览页按权限决定是否加载应收数据、审批单、房源等模块。</li>
+        <li data-page-node-id="zuCE3fOwYeDnLFpwvIqSwt">小程序（mp）令牌仅可访问小程序专用接口，不得调用管理端接口；小程序合同列表隐藏 NER 与让利率。</li>
+        <li data-page-node-id="VyktzFX0jRn07aRSdrqsBC">内置角色不可删除；申请人不得审批自己发起的变更。</li>
+      </ul>
+      <div data-page-node-id="pkaOqhGnekCFCHgfoyrGko" class="src"><b data-page-node-id="wYLDNgAbVXwRBt3dwc0eVH">来源：</b>apps/accounts/rbac.py · apps/accounts/permissions.py · apps/lcm/views.py (perm_map) · frontend/src/pages/Overview.vue (can)</div>
+    </section>
+
+    <div data-page-node-id="lw5mDI1x6b0odSwWt4V5VB" class="foot">租赁全周期管理系统 · 口径手册 v1.0 · 生成于 2026-12-14 · 内容依据源代码逐条核对</div>
+  </main>
+</div>
+<button data-page-node-id="TML2MuXJqh9FTM330gAiav" class="toTop" id="toTop" title="返回顶部">↑</button>
+
+<script data-page-node-id="UiYy7Y6QBEuDw8FM0AhPT5" data-pnid-children="8CmdFCo8TqbL7jkoR0fJet">
+(function(){
+  var nav=document.getElementById('nav');
+  var links=[].slice.call(nav.querySelectorAll('a[href^="#"]'));
+  var sections=links.map(function(a){return document.querySelector(a.getAttribute('href'));}).filter(Boolean);
+
+  // active link on scroll
+  function onScroll(){
+    var y=window.scrollY+120, cur=null;
+    sections.forEach(function(s){if(s.offsetTop<=y) cur=s;});
+    links.forEach(function(a){a.classList.toggle('active',cur&&a.getAttribute('href')==='#'+cur.id);});
+    document.getElementById('toTop').classList.toggle('show',window.scrollY>400);
+  }
+  window.addEventListener('scroll',onScroll,{passive:true}); onScroll();
+
+  // search filter
+  var input=document.getElementById('search');
+  input.addEventListener('input',function(){
+    var kw=input.value.trim().toLowerCase();
+    sections.forEach(function(s){
+      s.classList.toggle('hide',!!kw && s.textContent.toLowerCase().indexOf(kw)<0);
+    });
+    links.forEach(function(a){
+      var s=document.querySelector(a.getAttribute('href'));
+      a.classList.toggle('hide',!!kw && (!s||s.classList.contains('hide')));
+    });
+  });
+
+  document.getElementById('toTop').addEventListener('click',function(){window.scrollTo({top:0,behavior:'smooth'});});
+})();
+</script>
+
+
+</body></html>

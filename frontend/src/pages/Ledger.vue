@@ -9,6 +9,7 @@ import { usePager } from '../composables/usePager'
 import { can } from '../stores/auth'
 import { billStatus, dash, fmtMoney, todayLocal } from '../lib/format'
 import { downloadBlob } from '../lib/csv'
+import { writeOffBill } from '../lib/writeOff'
 import type { PayBill } from '../lib/payments'
 
 const router = useRouter()
@@ -25,6 +26,17 @@ const payMode = ref<'full' | 'partial'>('partial')
 function openPay(billNo: string | null, mode: 'full' | 'partial') {
   payMode.value = mode
   payFor.value = billNo
+}
+
+// 单笔核销：弹窗确认金额（默认未收全额，可改小作部分核销），强校验不超过该笔未收余额
+async function writeOff(b: PayBill) {
+  const ok = await writeOffBill({
+    ref: b.contract_id,
+    outstanding: b.outstanding,
+    endpoint: `/receivables/${encodeURIComponent(b.bill_no)}/write-off`,
+    detail: `${b.cat} ${b.period_from ?? b.due_date} · 应收 ${fmtMoney(b.amount)} · 已收 ${fmtMoney(b.received)}`,
+  })
+  if (ok) await reload()
 }
 
 const { loading, denied, reload } = usePage(async () => { bills.value = (await api('/receivables?page_size=200')).items })
@@ -82,10 +94,9 @@ async function exportXlsx() {
 <template>
   <div class="main">
     <div class="pagehead">
-      <div><h1>应收台账</h1><div class="sub">全户流水 · 应收 / 已收 / 未收三口径 ｜ 所有金额均为不含税价格</div></div>
+      <div><h1>应收台账</h1><div class="sub">全户流水 · 应收 / 已收 / 未收三口径 ｜ 状态：待核销 / 部分核销 / 逾期 / 已核销 ｜ 操作：核销（单笔，金额弹窗确认，可全额 / 部分）｜ 所有金额均为不含税价格</div></div>
       <div class="acts">
         <button v-if="can('admin.manage', 'full')" class="btn btn-o" @click="router.push({ name: 'imports', query: { source: 'ledger' } })">导入收款记录</button>
-        <button class="btn btn-o" @click="router.push({ name: 'recon' })">月度对账</button>
         <button class="btn btn-o" @click="exportXlsx">导出 Excel</button>
         <button v-if="can('receivable.manage', 'full')" class="btn btn-p" @click="openPay(null, 'partial')">＋ 登记收款</button>
       </div>
@@ -109,33 +120,36 @@ async function exportXlsx() {
         <span style="margin-left:auto;font-size:12px;color:#8a96ad">命中 {{ shown.length }} / {{ bills.length }} 行</span>
       </div>
       <div class="card t">
+        <div class="mx-wrap">
         <table class="tb">
-          <thead><tr><th>承租人</th><th>合同</th><th>合作主体</th><th>收款账号</th><th>税率（开票信息）</th><th>应付日</th><th>期间</th><th>科目</th><th class="num">应收（不含税）</th><th class="num">已收（不含税）</th><th class="num">未收（不含税）</th><th>状态</th><th>操作</th></tr></thead>
+          <thead><tr><th>应收编号</th><th>合同</th><th>承租人</th><th>合作主体</th><th>应付日</th><th>期间</th><th>科目</th><th class="num">应收（不含税）</th><th class="num">已收（不含税）</th><th class="num">未收（不含税）</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="b in pager.slice.value" :key="b.bill_no">
-              <td>{{ b.tenant }}</td>
+              <td class="mono">{{ b.bill_no }}</td>
               <td class="mono"><a class="link" @click="router.push({ name: 'contract-detail', params: { no: b.contract_id } })">{{ b.contract_id }}</a></td>
+              <td>{{ b.tenant }}</td>
               <td>{{ dash((b as any).entity_name) }}</td>
-              <td class="mono">{{ dash((b as any).account_id) }}</td>
-              <td class="mono">{{ (b as any).tax_point != null ? `${+((b as any).tax_point * 100).toFixed(2)}%` : '—' }}</td>
               <td class="mono">{{ b.due_date }}</td><td class="mono">{{ b.period_from }} ~ {{ (b as any).period_to }}</td><td>{{ b.cat }}</td>
               <td class="num">{{ fmtMoney(b.amount) }}</td><td class="num">{{ fmtMoney(b.received) }}</td>
               <td class="num" :style="b.bill_status === 'overdue' ? 'color:var(--bad);font-weight:700' : ''">{{ fmtMoney(b.outstanding) }}</td>
               <td><span class="badge" :class="billStatus(b)[1]">{{ billStatus(b)[0] }}</span></td>
               <td class="op">
-                <template v-if="b.outstanding > 0 && can('receivable.manage', 'full')">
-                  <span class="lnk" @click="openPay(b.bill_no, 'full')">全额核销</span>
-                  <span class="lnk" style="margin-left:8px" @click="openPay(b.bill_no, 'partial')">部分核销</span>
-                </template>
+                <span v-if="b.outstanding > 0 && can('receivable.manage', 'full')" class="lnk" @click="writeOff(b)">核销</span>
+                <span v-else class="mut">—</span>
               </td>
             </tr>
-            <tr v-if="!pager.slice.value.length"><td colspan="13" class="empty">{{ loading ? '载入中…' : '没有符合条件的账单' }}</td></tr>
+            <tr v-if="!pager.slice.value.length"><td colspan="12" class="empty">{{ loading ? '载入中…' : '没有符合条件的账单' }}</td></tr>
           </tbody>
+          <tfoot>
+            <tr class="sum-row">
+              <td colspan="7">总计（不含税，筛选结果 {{ shown.length }} 行）</td>
+              <td class="num mono">{{ fmtMoney(sum('amount')) }}</td>
+              <td class="num mono" style="color:var(--ok)">{{ fmtMoney(sum('received')) }}</td>
+              <td class="num mono" style="color:var(--bad)">{{ fmtMoney(sum('outstanding')) }}</td>
+              <td colspan="2"></td>
+            </tr>
+          </tfoot>
         </table>
-        <div style="display:flex;padding:9px 10px;border-top:1px solid var(--line);background:#f7f9fc;font-size:12px;font-weight:700">
-          <span style="flex:1">总计（不含税，筛选结果 {{ shown.length }} 行）</span>
-          <span class="num mono" style="width:120px">{{ fmtMoney(sum('amount')) }}</span><span class="num mono" style="width:120px;color:var(--ok)">{{ fmtMoney(sum('received')) }}</span>
-          <span class="num mono" style="width:120px;color:var(--bad)">{{ fmtMoney(sum('outstanding')) }}</span>
         </div>
         <Pager v-model:page="pager.page.value" :pages="pager.pages.value" :total="pager.total.value" unit="行" />
       </div>
@@ -154,4 +168,8 @@ async function exportXlsx() {
 <style scoped>
 .kpi .lf{font-size:10.5px;color:#8a96ad;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kpi .lf.on{color:var(--brand-dk);font-weight:600}
+.mut{color:#aab4c4}
+.mx-wrap .tb{width:max-content;min-width:100%}
+.mx-wrap .tb tfoot td{padding:9px 10px;border-top:1px solid var(--line);background:#f7f9fc;font-weight:700;color:#5b6673}
+.mx-wrap .tb tfoot .num{color:var(--ink)}
 </style>

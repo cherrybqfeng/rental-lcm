@@ -125,50 +125,29 @@ describe('合同详情 · 变更与计划编辑', () => {
       .toEqual({ type: '主体', after: { tenant_id: 'T-2' }, effective_at: undefined, doc_ref: 'XY-9', note: '' })
   })
 
-  it('收款计划：每行区分全额 / 部分核销入口，弹窗按入口预置模式', async () => {
-    mockApi(base(['contract.view:full', 'receivable.manage:full'], []))
+  it('收款计划：即使有核销/编辑权限，操作列也只保留「详情」', async () => {
+    mockApi(base(['contract.view:full', 'receivable.manage:full', 'plan.edit_unreconciled:full'], []))
     const { w } = await mountApp('/contracts/C-1')
     await tab(w, '收款计划'); await settle()
-    const links = w.findAll('tbody .op .lnk').map((l) => l.text())
-    expect(links).toEqual(['全额核销', '部分核销', '全额核销', '部分核销'])
-    await w.findAll('tbody .op .lnk').find((l) => l.text() === '全额核销')!.trigger('click'); await settle()
-    let modeBtns = w.findAll('.modal .btn-s').filter((b) => b.text() === '全额核销' || b.text() === '部分核销')
-    expect(modeBtns.find((b) => b.text() === '全额核销')!.classes()).toContain('btn-p')
-    await w.findAll('.modal .btn-o').find((b) => b.text() === '取消')!.trigger('click'); await settle()
-    await w.findAll('tbody .op .lnk').find((l) => l.text() === '部分核销')!.trigger('click'); await settle()
-    modeBtns = w.findAll('.modal .btn-s').filter((b) => b.text() === '全额核销' || b.text() === '部分核销')
-    expect(modeBtns.find((b) => b.text() === '部分核销')!.classes()).toContain('btn-p')
+    expect(w.findAll('tbody .op .lnk').map((l) => l.text())).toEqual(['详情', '详情'])
+    expect(w.findAll('.lnk').some((l) => ['核销', '编辑'].includes(l.text()))).toBe(false)
   })
 
-  it('收款计划：仅未核销期次有「编辑」；表单要求原因；保存调用逐期编辑接口并提示合计变化', async () => {
-    const calls = mockApi({ ...base(['contract.view:full', 'plan.edit_unreconciled:full']),
-      'PATCH /receivables/B1/edit': () => ({ amount: 80, plan_total: 180, plan_total_before: 200 }) })
+  it('收款计划：每行有「详情」，只读展示该期账单且不改数据', async () => {
+    mockApi(base(['contract.view:full']))
     const { w } = await mountApp('/contracts/C-1')
     await tab(w, '收款计划'); await settle()
-    const edits = w.findAll('.lnk').filter((l) => l.text() === '编辑')
-    expect(edits.length).toBe(1) // 第 2 期已有核销，锁定
-    await edits[0].trigger('click'); await settle()
-    expect(dialog.form!.spec.fields.map((f) => f.key)).toEqual(['scope', 'amount', 'due_date', 'grace_days', 'cat', 'reason'])
-    expect(dialog.form!.spec.fields[5].required).toBe(true)
-    const v = { scope: 'this', amount: '80', due_date: '2026-05-10', grace_days: '2', cat: '物业费', reason: '协商减免' }
-    await dialog.form!.spec.onSubmit!(v)
-    expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({ scope: 'this', amount: 80, due_date: '2026-05-10', grace_days: 2, cat: '物业费', reason: '协商减免' })
-    dialog.form!.resolve(v); await settle()
-    expect(dialog.toast).toBe('已保存；计划合计 ¥200.00 → ¥180.00')
-  })
-
-  it('收款计划：选「该帐期及后续」时提示级联更新期数', async () => {
-    const calls = mockApi({ ...base(['contract.view:full', 'plan.edit_unreconciled:full']),
-      'PATCH /receivables/B1/edit': () => ({ amount: 80, scope: 'subsequent', cascade_count: 3, cascade_errors: [] }) })
-    const { w } = await mountApp('/contracts/C-1')
-    await tab(w, '收款计划'); await settle()
-    const edits = w.findAll('.lnk').filter((l) => l.text() === '编辑')
-    await edits[0].trigger('click'); await settle()
-    const v = { scope: 'subsequent', amount: '80', due_date: '2026-05-10', grace_days: '2', cat: '房租', reason: '统一调价' }
-    await dialog.form!.spec.onSubmit!(v)
-    expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({ scope: 'subsequent', amount: 80, due_date: '2026-05-10', grace_days: 2, cat: '房租', reason: '统一调价' })
-    dialog.form!.resolve(v); await settle()
-    expect(dialog.toast).toBe('已保存；级联更新了 3 期')
+    const details = w.findAll('tbody .op .lnk').filter((l) => l.text() === '详情')
+    expect(details.length).toBe(2)
+    const planFoot = w.findAll('.tabpane.on table.tb tfoot tr td')
+    expect(planFoot.map((td) => td.attributes('colspan'))).toEqual(['4', undefined, undefined, '3'])
+    expect(planFoot.slice(1, 3).map((td) => td.text())).toEqual(['¥200.00', '¥50.00'])
+    await details[0].trigger('click'); await settle()
+    expect(dialog.form!.spec.title).toContain('收款计划明细')
+    expect(dialog.form!.spec.submit).toBe('关闭')
+    expect(dialog.form!.spec.fields.every((f) => f.disabled)).toBe(true)
+    expect(dialog.form!.spec.fields.find((f) => f.key === 'amount')!.value).toBe('¥100.00')
+    expect(dialog.form!.spec.fields.find((f) => f.key === 'bill_status')!.value).toBe('待核销')
   })
 
   it('无 plan.edit_unreconciled 权限：没有计划编辑入口', async () => {
@@ -217,6 +196,9 @@ describe('合同详情 · 收款记录红冲', () => {
     const calls = mockApi({ ...base(['contract.view:full', 'receivable.manage:full']), 'POST /receipts/1/reverse': () => ({ id: 4 }) })
     const { w } = await mountApp('/contracts/C-1')
     await tab(w, '收款记录'); await settle()
+    const recFoot = w.findAll('.tabpane.on table.tb tfoot tr td')
+    expect(recFoot.map((td) => td.attributes('colspan'))).toEqual(['3', undefined, '4'])
+    expect(recFoot[1].text()).toBe('¥100.00')
     expect(w.findAll('.lnk').filter((l) => l.text() === '红冲').length).toBe(1)
     expect(w.text()).toContain('已红冲')
     await w.findAll('.lnk').find((l) => l.text() === '红冲')!.trigger('click'); await settle()

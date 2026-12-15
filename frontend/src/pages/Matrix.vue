@@ -19,7 +19,12 @@ const blocks = computed(() => Array.from(new Set(units.value.map((u) => u.block 
 const current = computed(() => units.value.filter((u) => u.block === (blocks.value.includes(block.value) ? block.value : blocks.value[0])))
 const grid = computed(() => buildGrid(current.value))
 const rented = computed(() => units.value.filter((u) => ['在租', '退租中'].includes(u.unit_status)))
-const area = computed(() => rented.value.reduce((a, u) => a + u.rent_area, 0))
+// 总面积 / 在租面积均取房源的计租面积（rent_area）
+const totalArea = computed(() => units.value.reduce((a, u) => a + Number(u.rent_area ?? 0), 0))
+const area = computed(() => rented.value.reduce((a, u) => a + Number(u.rent_area ?? 0), 0))
+const areaText = (n: number) => Math.round(n).toLocaleString('en-US')
+const roomRate = computed(() => (units.value.length ? (rented.value.length / units.value.length) * 100 : 0).toFixed(1))
+const areaRate = computed(() => (totalArea.value ? (area.value / totalArea.value) * 100 : 0).toFixed(1))
 const canEdit = computed(() => can('unit.manage', 'full'))
 const canAdd = computed(() => can('unit.add', 'full'))
 const canDelete = computed(() => can('unit.delete', 'full'))
@@ -98,7 +103,7 @@ async function split(u: Any) {
   <div class="main">
     <div class="pagehead">
       <div><h1>出租矩阵 · 3 号楼</h1>
-        <div class="sub">{{ units.length }} 间 · 已租 {{ rented.length }} 间（在租面积 {{ Math.round(area).toLocaleString('en-US') }} ㎡）· 间数出租率 {{ units.length ? ((rented.length / units.length) * 100).toFixed(1) : '0.0' }}%</div></div>
+        <div class="sub">{{ units.length }} 间（已租 {{ rented.length }} 间）· {{ areaText(totalArea) }}㎡（在租面积 {{ areaText(area) }} ㎡）· 间数出租率 {{ roomRate }}% · 面积出租率 {{ areaRate }}%</div></div>
       <div class="acts">
         <button v-if="canAdd" class="btn btn-p" @click="addUnit">＋ 添加房源</button>
         <span v-for="b in blocks" :key="b" class="chip" :class="{ on: b === block }" style="cursor:pointer" @click="block = b">{{ b }} 幢 · {{ units.filter((u) => u.block === b).length }} 间</span>

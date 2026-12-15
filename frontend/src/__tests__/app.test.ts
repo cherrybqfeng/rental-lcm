@@ -6,6 +6,7 @@ import { createAppRouter } from '../router'
 import App from '../App.vue'
 import DialogHost from '../components/DialogHost.vue'
 import { dialog, formAction, openForm, confirmBox } from '../stores/dialog'
+import { validateValues } from '../lib/forms'
 import { ME, mockApi, mountApp, settle } from './helpers'
 import { token } from '../api/client'
 
@@ -37,7 +38,7 @@ describe('登录守卫与外壳', () => {
     mockApi({ ...common, 'GET /auth/me': () => ME(['contract.view:full', 'unit.view:read', 'master.manage:read']) })
     const { w } = await mountApp('/')
     const labels = w.findAll('#mainNav a.nav').map((a) => a.text().replace(/\d+$/, ''))
-    expect(labels).toEqual(['概览', '合同', '房源', '客户', '提醒', '基础数据'])
+    expect(labels).toEqual(['概览', '租赁合同', '房源', '客户', '收支台账', '发票管理', '报销审批', '对账', '期末转结', '供应商合同', '三水一电', '停车系统', '会议室预订', '报修管理', '库存管理', '提醒中心', '基础数据'])
     expect(w.find('#mainNav .bdg').text()).toBe('3')
     expect(w.find('.me .who').text()).toContain('张财务')
   })
@@ -190,16 +191,25 @@ describe('弹层', () => {
 
 describe('合同目录', () => {
   const rows = [
-    { contract_no: 'C-1', tenant: '甲', unit_summary: '3|A|1203', area: 168, monthly_rent: 12775, rent_start: '2026-05-01', end_date: '2029-04-30', lc: 'leasing', ner: 2.49, concession_rate: 0.053 },
-    { contract_no: 'C-2', tenant: '乙', unit_summary: '3|A|1204', area: 80, monthly_rent: 5000, rent_start: '2026-05-01', end_date: '2029-04-30', lc: 'leasing', ner: 2.1, concession_rate: 0.131 },
+    { contract_no: 'C-1', tenant: '甲', unit_summary: '3|A|1203', area: 168, monthly_rent: 12775, rent_start: '2026-05-01', end_date: '2029-04-30', lc: 'leasing', ner: 2.49, concession_rate: 0.053, unit_price_contract: 2.5, unit_price_concession: 2.49, unit_price_cost: 2.3, unit_price_actual: null },
+    { contract_no: 'C-2', tenant: '乙', unit_summary: '3|A|1204', area: 80, monthly_rent: 5000, rent_start: '2026-05-01', end_date: '2029-04-30', lc: 'leasing', ner: 2.1, concession_rate: 0.131, unit_price_contract: 2.1, unit_price_concession: 2.1, unit_price_cost: 2, unit_price_actual: 1.95 },
   ]
-  it('列表、让利标记、摘要；筛选走服务端查询；点行进详情', async () => {
+  it('列表、四级单价、面积合计摘要；筛选走服务端查询；点行进详情', async () => {
     const calls = mockApi({ ...common, 'GET /contracts': () => ({ items: rows, total: 2, summary: { area: 248, by_lc: { leasing: 2 } } }) })
     const { w, router } = await mountApp('/contracts')
     expect(w.findAll('.main .tb tbody tr').length).toBe(2)
+    // 表头：合同号→合同编号；删除月租金/让利（不含税）；新增四级单价
+    const ths = w.findAll('.main .tb thead th').map((th) => th.text())
+    expect(ths).toEqual(['合同编号', '承租人', '房号', '面积 ㎡', '合同单价', '让利单价', '成本单价', '实际单价', '起租日', '到期日', '状态', '操作'])
+    expect(w.text()).not.toContain('月租金')
+    expect(w.text()).not.toContain('让利（不含税）')
+    // 面积合计基于计租面积（summary.area=248）
     expect(w.text()).toContain('在租 2 · 已到期 0 · 退租中 0 · 已终止 0 ｜ 面积合计 248 ㎡')
-    expect(w.text()).toContain('NER ¥2.49')
-    expect(w.text()).toContain('让利 13.1% ⚠')
+    // 四级单价展示（元/㎡·天，4 位小数；空值 —）
+    expect(w.text()).toContain('¥2.5000')
+    expect(w.text()).toContain('¥2.4900')
+    expect(w.text()).toContain('¥2.3000')
+    expect(w.text()).toContain('¥1.9500')
     await w.findAll('.filters select')[0].setValue('terminated')
     await settle()
     expect(calls.filter((c) => c.path.startsWith('/contracts?')).pop()!.path).toContain('status=terminated')
@@ -216,9 +226,18 @@ describe('应收台账与登记收款', () => {
     const { w } = await mountApp('/ledger')
     const kpi = w.findAll('.kpi .v').map((e) => e.text())
     expect(kpi.slice(0, 3)).toEqual(['¥300.00', '¥100.00', '¥200.00'])
+    // 表头：应收编号为第一列，已删「收款账号 / 税率」，共 12 列
+    const heads = w.findAll('.mx-wrap table.tb thead th').map((th) => th.text())
+    expect(heads).toEqual(['应收编号', '合同', '承租人', '合作主体', '应付日', '期间', '科目', '应收（不含税）', '已收（不含税）', '未收（不含税）', '状态', '操作'])
+    expect(heads).not.toContain('收款账号')
+    expect(heads.some((h) => h.includes('税率'))).toBe(false)
+    expect(w.findAll('.mx-wrap table.tb tbody tr')[0].findAll('td')[0].text()).toBe('L')
+    // 总计行留在表内 tfoot：7 + 3 + 2 = 12 列，金额与应收/已收/未收列一一对齐
+    const totalCells = w.findAll('.mx-wrap table.tb tfoot tr td')
+    expect(totalCells.map((td) => td.attributes('colspan'))).toEqual(['7', undefined, undefined, undefined, '2'])
+    expect(totalCells.slice(1, 4).map((td) => td.text())).toEqual(['¥300.00', '¥100.00', '¥200.00'])
     const links = w.findAll('tbody .op .lnk').map((l) => l.text())
-    expect(links.filter((t) => t === '全额核销').length).toBe(2) // 已核销行无入口
-    expect(links.filter((t) => t === '部分核销').length).toBe(2)
+    expect(links.filter((t) => t === '核销').length).toBe(2) // 已核销行无入口
     await w.findAll('.pagehead .btn').find((b) => b.text().includes('登记收款'))!.trigger('click')
     await settle()
     const boxes = w.findAll('.bill input[type=checkbox]')
@@ -238,33 +257,47 @@ describe('应收台账与登记收款', () => {
     expect(dialog.toast).toContain('已部分核销 ¥150.00')
   })
 
-  it('行内入口区分全额核销与部分核销：全额锁定合计，部分金额须小于合计', async () => {
+  it('行内核销：单一入口，弹窗预填未收余额，可改小作部分核销，强校验不超过未收余额', async () => {
     const items = [bill('L', '2026-08-05', 100), bill('P', '2026-02-05', 0)]
     const calls = mockApi({ ...common, 'GET /receivables': () => ({ items, total: items.length, totals: {} }),
       'POST /receivables/*': () => ({}) })
 
-    // 全额：金额自动带入未收合计且不可修改
+    // 全额核销：金额默认带入未收余额（可编辑）
     let { w } = await mountApp('/ledger')
-    await w.findAll('tbody .op .lnk').find((l) => l.text() === '全额核销')!.trigger('click'); await settle()
-    const amountInput = () => w.findAll('.modal .f-grid input')[1]
-    expect((amountInput().element as HTMLInputElement).disabled).toBe(true)
-    expect((amountInput().element as HTMLInputElement).value).toBe('100.00')
-    expect(w.findAll('.modal .btn').find((b) => b.text() === '全额核销')!.classes()).toContain('btn-p')
-    await w.findAll('.modal .btn-p').find((b) => b.text() === '保存')!.trigger('click'); await settle()
-    expect(calls.find((c) => c.path === '/receivables/L/write-off')!.body.amount).toBe(100)
-    expect(dialog.toast).toContain('已全额核销')
+    await w.findAll('tbody .op .lnk').find((l) => l.text() === '核销')!.trigger('click'); await settle()
+    let spec = dialog.form!.spec
+    expect(spec.title).toContain('核销')
+    expect(spec.titleNoWrap).toBe(true)
+    expect(spec.fields.every((f) => f.full)).toBe(true) // 每个字段独占一行
+    expect(w.find('.modal .m-head').classes()).toContain('no-wrap-title')
+    expect(spec.fields.map((f) => f.key)).toEqual(['amount', 'paid_date', 'voucher_no', 'remark'])
+    expect(spec.fields[0].value).toBe('100.00')
+    expect(spec.fields[0].disabled).not.toBe(true)
+    expect(spec.fields[0].max).toBe(100)
+    let v = { amount: '100', paid_date: '2026-12-13', voucher_no: 'BK-9', remark: '结清' }
+    expect(await spec.onSubmit!(v)).toBeUndefined()
+    expect(calls.find((c) => c.path === '/receivables/L/write-off')!.body)
+      .toEqual({ amount: 100, paid_date: '2026-12-13', voucher_no: 'BK-9', remark: '结清' })
+    dialog.form!.resolve(v); await settle()
+    expect(dialog.toast).toContain('已核销')
 
-    // 部分：默认不预填金额，等于合计会被拦，小于合计才通过
+    // 部分核销：同一入口，金额改小即可
     document.body.innerHTML = ''
     ;({ w } = await mountApp('/ledger'))
-    await w.findAll('tbody .op .lnk').find((l) => l.text() === '部分核销')!.trigger('click'); await settle()
-    await amountInput().setValue('100')
-    await w.findAll('.modal .btn-p').find((b) => b.text() === '保存')!.trigger('click'); await settle()
-    expect(dialog.toast).toContain('部分核销金额须小于')
-    await amountInput().setValue('40')
-    await w.findAll('.modal .btn-p').find((b) => b.text() === '保存')!.trigger('click'); await settle()
+    await w.findAll('tbody .op .lnk').find((l) => l.text() === '核销')!.trigger('click'); await settle()
+    spec = dialog.form!.spec
+    v = { amount: '40', paid_date: '2026-12-13', voucher_no: '', remark: '首付' }
+    expect(await spec.onSubmit!(v)).toBeUndefined()
     expect(calls.filter((c) => c.path === '/receivables/L/write-off').pop()!.body.amount).toBe(40)
-    expect(dialog.toast).toContain('已部分核销')
+    dialog.form!.resolve(v); await settle()
+    expect(dialog.toast).toContain('已核销')
+
+    // 超额：弹窗就地校验拦截，不发请求
+    const before = calls.filter((c) => c.path.startsWith('/receivables/')).length
+    await w.findAll('tbody .op .lnk').find((l) => l.text() === '核销')!.trigger('click'); await settle()
+    v = { amount: '100.01', paid_date: '2026-12-13', voucher_no: '', remark: '' }
+    expect(validateValues(dialog.form!.spec, v)).toContain('不得超过')
+    expect(calls.filter((c) => c.path.startsWith('/receivables/')).length).toBe(before)
   })
 
   it('KPI 卡片标注筛选内容，并随筛选联动', async () => {
@@ -672,4 +705,18 @@ describe('新建合同 · 未保存填写的本地暂存', () => {
     expect(w.text()).not.toContain('检测到上次未保存的填写')
   })
 })
+
+describe('出租矩阵汇总', () => {
+  it('总面积与在租面积均取房源计租面积，同时显示间数与面积出租率', async () => {
+    mockApi({ ...common, 'GET /units': () => [
+      { unit_id: 'A-101', block: 'A', floor_num: 1, room: '101', rent_area: 100, unit_status: '在租' },
+      { unit_id: 'A-102', block: 'A', floor_num: 1, room: '102', rent_area: 50, unit_status: '退租中' },
+      { unit_id: 'B-101', block: 'B', floor_num: 1, room: '101', rent_area: 300, unit_status: '空置' },
+    ] })
+    const { w } = await mountApp('/matrix')
+    expect(w.find('.pagehead .sub').text()).toBe(
+      '3 间（已租 2 间）· 450㎡（在租面积 150 ㎡）· 间数出租率 66.7% · 面积出租率 33.3%')
+  })
+})
+
 void flushPromises; void vi

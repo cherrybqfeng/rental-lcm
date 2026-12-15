@@ -102,3 +102,29 @@ describe('合同附件（本地文档库）', () => {
     expect(calls.some((c) => c.method === 'GET' && c.path === '/contracts/C-2026-001/documents/D-01/file')).toBe(true)
   })
 })
+
+
+describe('合同详情 · 四级单价', () => {
+  it('展示①②③④四级单价，未退租时④显示待生成', async () => {
+    mockApi({
+      ...detailApi,
+      'GET /contracts/C-2026-001': () => ({
+        contract_no: 'C-2026-001', tenant: '租户A', lc: 'leasing', area: 168,
+        price_day: 2.5, ner: 2.28, unit_price_contract: 2.5, unit_price_concession: 2.28,
+        unit_price_cost: 2.12, unit_price_actual: null,
+      }),
+    })
+    const r = await detailRouter()
+    const w = mount(ContractDetail, { global: { plugins: [r] }, props: { no: 'C-2026-001' }, attachTo: document.body })
+    await flushPromises()
+    const text = w.text()
+    expect(text).toContain('① 合同单价')
+    expect(text).toContain('¥2.5000 /㎡·天')
+    expect(text).toContain('② 让利单价')
+    expect(text).toContain('¥2.2800 /㎡·天')
+    expect(text).toContain('③ 成本单价')
+    expect(text).toContain('¥2.1200 /㎡·天')
+    expect(text).toContain('④ 实际单价')
+    expect(text).toContain('退租完结后生成')
+  })
+})

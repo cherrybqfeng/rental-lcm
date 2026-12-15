@@ -41,6 +41,7 @@ urlpatterns = [
     path("agents/<str:agent_id>/status", v.AgentStatusView.as_view()),
     path("agents/<str:agent_id>", v.AgentDetailView.as_view()),
     path("commissions", v.CommissionsView.as_view()),
+    path("commissions/<str:settle_no>/feedback", v.CommissionFeedbackView.as_view()),
     path("commissions/<str:settle_no>/<str:action>", v.CommissionActionView.as_view()),
     path("payables", v.PayablesView.as_view()),
     path("payables/<str:settle_no>/write-off", v.PayableWriteOffView.as_view()),

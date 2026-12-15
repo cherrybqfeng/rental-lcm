@@ -75,7 +75,12 @@ async function deposit() {
     rows: { key: 'deduct_items', title: '押金扣项（可不填）', requiredWhenUsed: ['item', 'amount', 'basis'], hint: '每一行的「项目、金额、依据」须填全；没有扣项则留空。', columns: [
       { key: 'item', label: '项目', placeholder: '如 清洁费' }, { key: 'amount', label: '金额（元，不含税）', type: 'number', min: 0 }, { key: 'basis', label: '依据', placeholder: '账单号 / 照片编号' }] } },
     (v) => api(`/exits/${enc(e.no)}/deposit-settlement`, { method: 'POST', body: { acceptance_date: v.acceptance_date, deduct_items: (v.deduct_items as Any[]).map((r) => ({ item: r.item, amount: Number(r.amount), basis: r.basis })) } }), '押金已结算')
-  if (ok !== undefined) await reload()
+  if (ok !== undefined) {
+    const r = ok as Any
+    await reload()
+    if (r?.refund_no) toast(`已生成押金退款单 ${r.refund_no}，应退 ${r.final_settlement ? '¥' + Number(r.final_settlement.final_balance).toFixed(2) : ''}；可在【应付台账】登记退款`, 9000)
+    else if (r?.supplement_bill_no) toast(`押金不足抵扣，已生成应收补缴账单 ${r.supplement_bill_no}；可在【应收台账】收款`, 9000)
+  }
 }
 async function close() {
   const e = current.value; if (!e) return
@@ -139,6 +144,19 @@ async function cancel() {
           <button class="btn btn-o btn-s" @click="cancel">取消退租</button>
         </div>
         <div v-else style="font-size:12px;color:#8a96ad">{{ current.status === 'active' ? '当前角色只读，无办理权限。' : '该退租单已结束，只读。' }}</div>
+        <div v-if="current.refund_no || current.supplement_bill_no" class="card" style="margin-top:12px;background:#f7f9fc;border:1px solid var(--line);box-shadow:none">
+          <h3>押金结算 · 资金单据</h3>
+          <div v-if="current.refund_no" style="font-size:12.5px;color:#5b6673;line-height:1.9">
+            应退 <b style="color:var(--brand-dk)">¥{{ Number(current.refund_amount ?? 0).toFixed(2) }}</b> ·
+            退款单 <span class="mono">{{ current.refund_no }}</span> ·
+            状态 {{ current.refund_status }} ·
+            <a class="link" @click="router.push({ name: 'payables', query: { q: current.refund_no } })">到【应付台账】登记退款 →</a>
+          </div>
+          <div v-if="current.supplement_bill_no" style="font-size:12.5px;color:#5b6673;line-height:1.9">
+            押金不足抵扣，已生成应收补缴账单 <span class="mono">{{ current.supplement_bill_no }}</span> ·
+            <a class="link" @click="router.push({ name: 'ledger', query: { q: current.supplement_bill_no } })">到【应收台账】收款 →</a>
+          </div>
+        </div>
         <div class="wiz-foot" style="display:flex;align-items:center;margin-top:14px">
           <button class="btn btn-o" :disabled="viewStep === 1" @click="viewStep--">← 上一步</button>
           <div style="margin:0 auto;font-size:11.5px;color:#8a96ad">当前第 {{ viewStep }} 步 / 共 {{ EXIT_STEPS.length }} 步 · {{ EXIT_STEPS[viewStep - 1] }}</div>

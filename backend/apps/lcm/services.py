@@ -3,13 +3,16 @@ import functools
 from datetime import date
 
 from django.db import transaction
+from django.db.models import Sum
 from django.utils import timezone
 from rest_framework.response import Response
 
 from apps.core.errors import ApiError, Conflict
 from apps.core.models import IdempotencyRecord
+from domain.money import D, q4
+from domain import unit_price as up
 
-from .models import Contract
+from .models import Commission, Contract, Exit
 
 
 def n(x):
@@ -72,6 +75,116 @@ def next_no(model, field, prefix):
     return f"{prefix}{year}-{cnt:03d}"
 
 
+def next_payable_no(agent=None, contract=None):
+    """应付编号：PY-YYYYMM-XXXX，独立于单号；佣金与押金退款共用同一序列，带冲突回退。"""
+    from .models import Commission, DepositRefund  # 局部导入避免循环依赖
+    ym = timezone.now().strftime("%Y%m")
+    prefix = f"PY-{ym}-"
+    used = set(Commission.objects.filter(payable_no__startswith=prefix).values_list("payable_no", flat=True))
+    used |= set(DepositRefund.objects.filter(payable_no__startswith=prefix).values_list("payable_no", flat=True))
+    cnt = 1
+    candidate = f"{prefix}{cnt:04d}"
+    while candidate in used:
+        cnt += 1
+        candidate = f"{prefix}{cnt:04d}"
+    return candidate
+
+
+def next_refund_no():
+    """押金退款单号：TK-YYYY-NNN。"""
+    from .models import DepositRefund
+    year = timezone.now().year
+    prefix = f"TK-{year}-"
+    used = set(DepositRefund.objects.filter(refund_no__startswith=prefix).values_list("refund_no", flat=True))
+    cnt = 1
+    candidate = f"{prefix}{cnt:03d}"
+    while candidate in used:
+        cnt += 1
+        candidate = f"{prefix}{cnt:03d}"
+    return candidate
+
+
+def _commission_total(c: Contract) -> D:
+    """佣金合计 = 中介费 + 招商服务费；红冲单为负数直接相加即抵减。"""
+    return Commission.objects.filter(contract=c).aggregate(s=Sum("amount"))["s"] or D(0)
+
+
+def _price_days(c: Contract) -> int:
+    """四级单价统一天数口径：自「生效日」起至到期日（含首尾）；旧数据无生效日时退回起租日。"""
+    return up.total_days(c.effective_date or c.rent_start, c.end_date)
+
+
+def _price_area(c: Contract):
+    """四级单价统一分母面积：合同面积（contract_area）优先；历史合同无合同面积时回退计租面积（area）。"""
+    ca = getattr(c, "contract_area", None)
+    return ca if ca is not None and ca > 0 else c.area
+
+
+def _area_factor(c: Contract):
+    """计租面积口径单价 → 合同面积口径单价 的换算系数 = 计租面积 / 合同面积。
+
+    ①合同单价 price_day、②让利单价 ner 均由 rent_engine 按「计租面积」算出（元/计租㎡·天），
+    乘该系数后转为元/合同㎡·天。无有效合同面积时系数=1（分母仍按计租面积，兼容历史数据）。
+    """
+    a = _price_area(c)
+    if a and c.area and a > 0:
+        return D(str(c.area)) / D(str(a))
+    return D(1)
+
+
+def _concession_price(c: Contract):
+    """②让利单价（合同面积口径）：优先取已入库字段，缺失时由 ner 换算。"""
+    if c.unit_price_concession is not None:
+        return D(str(c.unit_price_concession))
+    return q4(D(str(c.ner or 0)) * _area_factor(c))
+
+
+def recalc_unit_prices(c: Contract, price_day=None, ner=None, save=True):
+    """合同创建/编辑：写①合同单价、②让利单价、③成本单价（佣金为 0 时③=②）。
+
+    price_day / ner 传入本次计算值（rent_engine 按计租面积算出）；不传则取合同现有字段。
+    四级单价分母口径统一为「合同面积」：①②乘面积换算系数，③④直接以合同面积为分母。
+    ④由退租完结时写，此处不碰。天数自生效日起算，与 quote 同步。
+    """
+    factor = _area_factor(c)
+    pd = price_day if price_day is not None else (c.price_day or 0)
+    nr = ner if ner is not None else (c.ner or 0)
+    c.unit_price_contract = q4(D(str(pd)) * factor)
+    c.unit_price_concession = q4(D(str(nr)) * factor)
+    c.unit_price_cost = up.cost_unit_price(c.unit_price_concession, _price_area(c), _price_days(c), _commission_total(c))
+    if save:
+        c.save(update_fields=["unit_price_contract", "unit_price_concession", "unit_price_cost"])
+    return c
+
+
+def recalc_cost_price(c: Contract):
+    """佣金计提/红冲后：仅重算③成本单价（让利单价与佣金均按合同面积摊，天数自生效日起算）。"""
+    c.unit_price_cost = up.cost_unit_price(_concession_price(c), _price_area(c), _price_days(c), _commission_total(c))
+    c.save(update_fields=["unit_price_cost"])
+    return c
+
+
+def settle_actual_unit_price(c: Contract, e: Exit, rent_received=None, save=True):
+    """退租完结：算④实际单价。
+
+    分子 = 房租实收 − 佣金 + 违约金 − 退租扣款；分母 = 合同面积 × 实际占用天数（生效日→实际退租日）。
+    rent_received 不传则从房租类未作废应收的已收合计取；扣款/违约金取自结算留痕。
+    """
+    st = e.settlement or {}
+    if rent_received is None:
+        rent_received = sum((r.received for r in c.receivables.filter(cat="房租", void=False)), D(0))
+    penalty = D(str(st.get("penalty", 0) or 0)) + D(str(st.get("concession_clawback", 0) or 0))
+    deduct = D(str(st.get("deposit_deduct", 0) or 0))
+    actual_exit = e.actual_exit_date or c.vacate_date or date.today()
+    days = up.occupied_days(c.effective_date or c.rent_start, actual_exit)
+    c.unit_price_actual = up.actual_unit_price(
+        rent_received=rent_received, commission_total=_commission_total(c),
+        penalty=penalty, deduct=deduct, area=_price_area(c), days=days)
+    if save:
+        c.save(update_fields=["unit_price_actual"])
+    return c
+
+
 def contract_item(c: Contract):
     units = list(c.units.select_related("unit").all())
     return {
@@ -80,6 +193,8 @@ def contract_item(c: Contract):
         "contract_area": n(c.contract_area),
         "monthly_rent": n(c.monthly_rent), "rent_start": d(c.rent_start), "end_date": d(c.end_date),
         "lc": c.lc, "concession_rate": n(c.concession_rate), "ner": n(c.ner),
+        "unit_price_contract": n(c.unit_price_contract), "unit_price_concession": n(c.unit_price_concession),
+        "unit_price_cost": n(c.unit_price_cost), "unit_price_actual": n(c.unit_price_actual),
         "agent_id": c.agent.agent_id if c.agent_id else None,
         "agent_name": c.agent.agent if c.agent_id else "",
         "source_agent_id": c.tenant.source_agent.agent_id if c.tenant.source_agent_id else None,

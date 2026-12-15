@@ -13,6 +13,8 @@ export interface Field {
   options?: { value: string; label: string }[]
   full?: boolean
   min?: number
+  /** 数值字段上限（含），用于强校验如核销金额不得超过未收余额 */
+  max?: number
   maxLength?: number
   /** 只带值不渲染（如主键、外键） */
   hidden?: boolean
@@ -39,6 +41,8 @@ export interface FormSpec {
   submit?: string
   danger?: boolean
   wide?: boolean
+  /** 标题单行显示（如核销弹窗带长账单号时避免折行） */
+  titleNoWrap?: boolean
   /** 提交处理：返回错误文案则弹层保持打开并就地显示（如服务端校验失败），不丢已填内容 */
   onSubmit?: (values: Any) => Promise<string | void>
 }
@@ -66,6 +70,7 @@ export function validateValues(spec: FormSpec, v: Any): string | null {
       const n = Number(s)
       if (!Number.isFinite(n)) return `「${f.label}」须为数字`
       if (f.min !== undefined && n < f.min) return `「${f.label}」不得小于 ${f.min}`
+      if (f.max !== undefined && n > f.max) return `「${f.label}」不得超过 ${f.max}`
     }
   }
   if (spec.rows) {

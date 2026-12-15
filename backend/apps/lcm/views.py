@@ -26,11 +26,12 @@ from domain.rent_engine import Concession, calc_quote
 
 from . import changes as chg
 from .billing import create_tax_bill, rent_bill_no, unique_bill_no
-from .models import (Agent, BankAccount, Building, Change, Commission, CommissionPayment, Contract, ContractUnit, Document,
-                     Entity, Exit, FreeModeDict, PayTermsDict, Receipt, Receivable, Reminder, ReminderRule, TaxRate, Tenant,
-                     TenantContact, Unit)
+from .models import (Agent, BankAccount, Building, Change, Commission, CommissionPayment, Contract, ContractUnit, DepositRefund,
+                     DepositRefundPayment, Document, Entity, Exit, FreeModeDict, PayTermsDict, Receipt, Receivable, Reminder,
+                     ReminderRule, TaxRate, Tenant, TenantContact, Unit)
 from .services import (contract_detail, contract_item, d, get_contract, idempotent, mask_account, n, next_no,
-                       paginate, receivable_item)
+                       next_payable_no, next_refund_no, paginate, receivable_item, recalc_cost_price, recalc_unit_prices,
+                       settle_actual_unit_price)
 
 log = logging.getLogger(__name__)
 
@@ -214,8 +215,9 @@ class ContractsView(APIView):
             quote = SimpleNamespace(monthly_rent=D(str(b.get("monthly_rent", 0))), ner=D(0),
                                     concession_rate=D(0), warn=None, yearly=[])
         else:
+            # ④级单价统一天数口径：②的分母 D 自「生效日」起算（草稿无生效日时退回起租日）
             quote = calc_quote(
-                area, price, rent_start, end, esc, escalation_base=escalation_base,
+                area, price, eff or rent_start, end, esc, escalation_base=escalation_base,
                 concessions=_concessions(concessions), prop_unit_price=prop_unit_d, prop_area=prop_area_d,
                 prop_start=prop_start, prop_end=prop_end,
                 free_start=free_start, free_end=free_end, free_prop=free_prop,
@@ -258,6 +260,9 @@ class ContractsView(APIView):
         for unit, a in unit_rows:
             ContractUnit.objects.create(contract=c, unit=unit, rent_area=a, is_primary=not c.units.exists(),
                                         start_date=rent_start)
+        # 四级单价：创建即写①合同单价、②让利单价、③成本单价（此时无佣金，③=②）
+        recalc_unit_prices(c, price_day=price, ner=quote.ner, save=False)
+        c.save(update_fields=["unit_price_contract", "unit_price_concession", "unit_price_cost"])
         audit(request, "新建", "contract", c.contract_no, before_after={"lc": [None, "draft"]})
         body = contract_detail(c)
         body["warn"] = quote.warn
@@ -374,6 +379,12 @@ class ContractDetailView(APIView):
                 before["prop_price_month"] = [float(c.prop_price_month) if c.prop_price_month is not None else None,
                                               float(new_month) if new_month is not None else None]
                 c.prop_price_month = new_month
+        # 四级单价：价格 / 分母面积（合同面积优先）/ 天数口径变动时同步①②③（佣金变动走佣金接口重算）
+        if any(f in request.data for f in ("price_day", "monthly_rent", "quarterly_rent", "area", "contract_area",
+                                            "effective_date", "rent_start", "end_date")):
+            recalc_unit_prices(c, save=False)
+            for f in ("unit_price_contract", "unit_price_concession", "unit_price_cost"):
+                before[f] = [None, float(getattr(c, f))]
         c.save()
         audit(request, "修改", "contract", c.contract_no, before_after=before)
         return Response(contract_detail(c))
@@ -1088,7 +1099,10 @@ def _comm_item(c):
     return {"settle_no": c.settle_no, "agent_id": c.agent.agent_id if c.agent else None, "contract_id": c.contract.contract_no,
             "fee_type": c.fee_type, "basis_type": c.basis_type, "basis": n(c.basis), "months": n(c.months),
             "days": c.days, "amount": n(c.amount), "paid": n(c.paid), "outstanding": n(c.amount - c.paid),
-            "status": c.status, "first_sign": c.first_sign, "reverse_ref": c.reverse_ref or None}
+            "status": c.status, "first_sign": c.first_sign, "reverse_ref": c.reverse_ref or None,
+            "amount_original": n(c.amount_original), "dispute_reason": c.dispute_reason or None,
+            "dispute_by": c.dispute_by or None, "amend_reason": c.amend_reason or None,
+            "amend_by": c.amend_by or None}
 
 
 def payable_status(c):
@@ -1106,7 +1120,7 @@ def _accrual_date(c):
 def _payable_item(c):
     remaining = max(c.amount - c.paid, D(0))
     return {
-        "settle_no": c.settle_no, "bill_no": c.settle_no, "contract_id": c.contract.contract_no,
+        "type": "佣金计提", "settle_no": c.settle_no, "payable_no": c.payable_no or c.settle_no, "bill_no": c.settle_no, "contract_id": c.contract.contract_no,
         "tenant": c.contract.tenant.name if hasattr(c.contract, "tenant") else "",
         "agent_id": c.agent.agent_id if c.agent else None,
         "agent_name": c.agent.agent if c.agent else "直客",
@@ -1115,6 +1129,53 @@ def _payable_item(c):
         "amount": n(c.amount), "paid": n(c.paid), "outstanding": n(remaining),
         "status": c.status, "payable_status": payable_status(c), "reverse_ref": c.reverse_ref or None,
     }
+
+
+def _refund_payable_item(r):
+    """押金退款单 → 应付台账统一结构（与佣金单同列）。"""
+    remaining = max(r.amount - r.paid, D(0))
+    status = "待核销" if r.paid == 0 else ("已核销" if r.paid >= r.amount else "部分核销")
+    apply_date = r.apply_date or (timezone.localdate(r.created_at) if r.created_at else timezone.localdate())
+    return {
+        "type": "押金退还", "settle_no": r.refund_no, "payable_no": r.payable_no or r.refund_no, "bill_no": r.refund_no,
+        "contract_id": r.contract.contract_no, "tenant": r.tenant_name,
+        "agent_id": None, "agent_name": r.tenant_name or "承租人",
+        "fee_type": "押金退还", "accrual_date": d(apply_date), "settle_date": d(r.settle_date), "voucher": r.voucher or "",
+        "amount": n(r.amount), "paid": n(r.paid), "outstanding": n(remaining),
+        "status": r.status, "payable_status": status, "reverse_ref": None, "refund": True,
+    }
+
+
+def _record_refund_payment(rf, amount, paid_date, voucher, remark, operator):
+    """押金退款核销只追加流水，汇总值与状态同步回退款单；原记录不改不删。"""
+    before = n(rf.paid)
+    rf.paid = q2(rf.paid + amount)
+    rf.status = "已核销" if rf.paid >= rf.amount else "部分核销"
+    rf.settle_date = paid_date
+    rf.voucher = voucher or ""
+    rf.save(update_fields=["paid", "status", "settle_date", "voucher"])
+    DepositRefundPayment.objects.create(refund=rf, amount=amount, paid_date=paid_date,
+                                        voucher_no=voucher or "", remark=remark or "", operator=operator or "")
+    return before
+
+
+def _validate_write_off(amount_raw, paid, total, mode):
+    """核销通用校验：金额>0 且不超未付；mode=full 须等额、partial 须小于余额。返回 (amt, remaining)。"""
+    try:
+        amt = q2(amount_raw)
+    except Exception:
+        raise Invalid("amount 须为数字")
+    remaining = q2(total - paid)
+    if amt <= 0 or amt > remaining:
+        raise Invalid("核销金额须大于 0 且不得超过未付余额", [{"field": "amount", "reason": "超额阻断"}])
+    if mode is not None:
+        if mode not in ("full", "partial"):
+            raise Invalid("mode 须为 full 或 partial", [{"field": "mode", "reason": "非法模式"}])
+        if mode == "full" and amt != remaining:
+            raise Invalid(f"全额核销金额须等于未核销余额（{n(remaining)}）", [{"field": "amount", "reason": "全额须覆盖余额"}])
+        if mode == "partial" and amt >= remaining:
+            raise Invalid(f"部分核销金额须小于未核销余额（{n(remaining)}）", [{"field": "amount", "reason": "部分须小于余额"}])
+    return amt, remaining
 
 
 def _record_commission_payment(cm, amount, paid_date, voucher, remark, operator):
@@ -1248,7 +1309,7 @@ class AgentFeeRuleView(APIView):
 
 
 class CommissionsView(APIView):
-    perm_map = {"GET": "receivable.manage", "POST": "receivable.manage"}
+    perm_map = {"GET": "commission.view", "POST": "receivable.manage"}
 
     def get(self, request):
         qs = Commission.objects.select_related("agent", "contract").order_by("-id")
@@ -1283,9 +1344,11 @@ class CommissionsView(APIView):
             days = b.get("days") or (c.agent.svc_first if first else c.agent.svc_renew)
             x = ce.service_fee(c.ner or 0, c.area, int(days))
         cm = Commission.objects.create(
-            settle_no=f"CS{timezone.now().year}{Commission.objects.count() + 1:05d}", agent=c.agent, contract=c,
+            settle_no=f"CS{timezone.now().year}{Commission.objects.count() + 1:05d}", payable_no=next_payable_no(),
+            agent=c.agent, contract=c,
             fee_type=fee, basis_type=x["basis_type"], basis=x["basis"], months=x.get("months"), days=x.get("days"),
             amount=x["amount"], first_sign=first)
+        recalc_cost_price(c)  # 佣金变动 → 重算③成本单价
         audit(request, "新建", "commission", cm.settle_no, before_after={"amount": n(cm.amount)})
         return Response(_comm_item(cm), status=201)
 
@@ -1303,6 +1366,37 @@ class CommissionActionView(APIView):
             if cm.status != "待确认":
                 raise Illegal("仅待确认状态可确认")
             cm.status = "待结算"
+        elif action == "revoke":
+            # 撤销确认：待结算 → 待确认；一旦应付台账已有核销（含红冲流水），不可撤回
+            if cm.status != "待结算":
+                raise Illegal("仅已确认（待结算）状态可撤销")
+            if cm.paid != 0 or CommissionPayment.objects.filter(commission=cm).exists():
+                raise Illegal("应付台账已核销，不可撤销")
+            cm.status = "待确认"
+        elif action == "amend":
+            # 财务更正金额：须先有招商的金额异议反馈；状态仍为「待确认」，留痕前后值 + 原因 + 操作人
+            if cm.status != "待确认":
+                raise Illegal("仅待确认状态可更正金额")
+            if cm.paid != 0 or CommissionPayment.objects.filter(commission=cm).exists():
+                raise Illegal("已核销不可更正金额")
+            if not cm.dispute_reason:
+                raise Illegal("须先有招商反馈的金额异议，方可更正")
+            reason = (b.get("reason") or "").strip()
+            if not reason:
+                raise Invalid("请填写更正原因")
+            amt = q2(b.get("amount"))
+            if amt <= 0:
+                raise Invalid("更正金额须大于 0")
+            before = n(cm.amount)
+            if cm.amount_original is None:
+                cm.amount_original = cm.amount
+            cm.amount = amt
+            cm.amend_reason, cm.amend_by, cm.amend_at = reason, request.user.name, timezone.now()
+            cm.save()
+            recalc_cost_price(cm.contract)  # 佣金金额变动 → 重算③成本单价
+            audit(request, "修改", "commission", cm.settle_no,
+                  before_after={"amount": before, "amount_new": n(amt), "reason": reason}, note="amend")
+            return Response(_comm_item(cm))
         elif action == "settle":
             if cm.status not in ("待结算", "部分"):
                 raise Illegal("须先人工确认计提")
@@ -1317,9 +1411,11 @@ class CommissionActionView(APIView):
             total = max((exit_.contract.end_date.year - exit_.contract.rent_start.year) * 12 +
                         exit_.contract.end_date.month - exit_.contract.rent_start.month + 1, 1)
             neg = ce.reverse(cm.amount, int(b.get("unfulfilled_months", 0)), total)  # 红字冲回，原单不删
-            Commission.objects.create(settle_no=cm.settle_no + "-R", agent=cm.agent, contract=cm.contract,
+            Commission.objects.create(settle_no=cm.settle_no + "-R", payable_no=next_payable_no(),
+                                      agent=cm.agent, contract=cm.contract,
                                       fee_type=cm.fee_type, basis_type=cm.basis_type, basis=cm.basis, amount=neg,
                                       status="待结算", reverse_ref=exit_.no, first_sign=cm.first_sign)
+            recalc_cost_price(cm.contract)  # 红冲为负数佣金 → 重算③成本单价
             audit(request, "新建", "commission", cm.settle_no + "-R", before_after={"amount": n(neg)})
             return Response({"reversed_amount": n(neg)}, status=201)
         else:
@@ -1329,44 +1425,104 @@ class CommissionActionView(APIView):
         return Response(_comm_item(cm))
 
 
+class CommissionFeedbackView(APIView):
+    """招商反馈佣金金额错误：仅待确认、未核销可反馈；状态不变，记录原因 + 操作人 + 留痕。"""
+    perm_map = {"POST": "commission.feedback"}
+
+    @transaction.atomic
+    def post(self, request, settle_no):
+        cm = Commission.objects.select_for_update().filter(settle_no=settle_no).first()
+        if not cm:
+            raise ApiError("NOT_FOUND", "计提单不存在", 404)
+        if cm.status != "待确认":
+            raise Illegal("仅待确认状态可反馈金额错误")
+        if cm.paid != 0 or CommissionPayment.objects.filter(commission=cm).exists():
+            raise Illegal("已核销不可反馈金额错误")
+        reason = (request.data.get("reason") or "").strip()
+        if not reason:
+            raise Invalid("请填写金额异议原因")
+        if cm.amount_original is None:
+            cm.amount_original = cm.amount
+        cm.dispute_reason, cm.dispute_by, cm.dispute_at = reason, request.user.name, timezone.now()
+        cm.save()
+        audit(request, "修改", "commission", cm.settle_no,
+              before_after={"dispute_reason": reason}, note="feedback")
+        return Response(_comm_item(cm))
+
+
 class PayablesView(APIView):
-    """应付台账：佣金计提单一单一账，核销在该台账完成。"""
+    """应付台账：佣金计提单 + 押金退款单，一单一账，核销在该台账完成。"""
     perm_map = {"GET": "receivable.manage"}
 
     def get(self, request):
         q = request.query_params
-        qs = Commission.objects.select_related("agent", "contract__tenant").order_by("id")
-        if q.get("agent_id"):
-            qs = qs.filter(agent__agent_id=q["agent_id"])
-        if q.get("fee_type"):
-            qs = qs.filter(fee_type=q["fee_type"])
-        rows = list(qs)
-        if q.get("year"):
-            rows = [c for c in rows if _accrual_date(c) and _accrual_date(c).year == int(q["year"])]
-        if q.get("month"):
-            rows = [c for c in rows if _accrual_date(c) and _accrual_date(c).month == int(q["month"])]
-        if q.get("status"):
-            rows = [c for c in rows if payable_status(c) == q["status"]]
-        kw = q.get("keyword", "").strip()
-        if kw:
-            rows = [c for c in rows if kw in f"{c.settle_no}{c.contract.contract_no}{c.contract.tenant.name}"
-                    f"{c.agent.agent if c.agent else ''}{c.agent.agent_id if c.agent else ''}"]
-        resp = paginate(request, rows, _payable_item)
+        # 两类单据：(kind, obj)，统一筛选后由分派 mapper 序列化
+        rows = [("commission", c) for c in Commission.objects.select_related("agent", "contract__tenant").order_by("id")]
+        rows += [("refund", r) for r in DepositRefund.objects.select_related("contract__tenant").order_by("id")]
+        filtered = []
+        for kind, obj in rows:
+            if kind == "commission":
+                if q.get("agent_id") and (not obj.agent or obj.agent.agent_id != q["agent_id"]):
+                    continue
+                date_val, stat = _accrual_date(obj), payable_status(obj)
+                search = (f"{obj.settle_no}{obj.payable_no or ''}{obj.contract.contract_no}{obj.contract.tenant.name}"
+                          f"{obj.agent.agent if obj.agent else ''}{obj.agent.agent_id if obj.agent else ''}")
+            else:
+                date_val = obj.apply_date or (timezone.localdate(obj.created_at) if obj.created_at else None)
+                stat = "待核销" if obj.paid == 0 else ("已核销" if obj.paid >= obj.amount else "部分核销")
+                search = f"{obj.refund_no}{obj.payable_no or ''}{obj.contract.contract_no}{obj.tenant_name}"
+            if q.get("fee_type") and not (kind == "refund" and q["fee_type"] == "押金退还") \
+                    and not (kind == "commission" and obj.fee_type == q["fee_type"]):
+                continue
+            if q.get("year") and not (date_val and date_val.year == int(q["year"])):
+                continue
+            if q.get("month") and not (date_val and date_val.month == int(q["month"])):
+                continue
+            if q.get("status") and stat != q["status"]:
+                continue
+            kw = q.get("keyword", "").strip()
+            if kw and kw not in search:
+                continue
+            filtered.append((kind, obj))
+
+        def mapper(item):
+            kind, obj = item
+            return _refund_payable_item(obj) if kind == "refund" else _payable_item(obj)
+
+        resp = paginate(request, filtered, mapper)
         resp["totals"] = {
-            "payable": n(sum((c.amount for c in rows), D(0))),
-            "paid": n(sum((c.paid for c in rows), D(0))),
-            "outstanding": n(sum((max(c.amount - c.paid, D(0)) for c in rows), D(0))),
+            "payable": n(sum((o.amount for _, o in filtered), D(0))),
+            "paid": n(sum((o.paid for _, o in filtered), D(0))),
+            "outstanding": n(sum((max(o.amount - o.paid, D(0)) for _, o in filtered), D(0))),
         }
         return Response(resp)
 
 
 class PayableWriteOffView(APIView):
-    """应付台账核销：仅已确认的佣金计提单可核销，超额阻断，流水只增不改。"""
+    """应付台账核销：佣金计提单（须先确认）与押金退款单均可核销，超额阻断，流水只增不改。"""
     perm_map = {"POST": "receivable.manage"}
 
     @idempotent
     @transaction.atomic
     def post(self, request, settle_no):
+        paid_date = _date(request.data.get("paid_date"), "paid_date") or timezone.localdate()
+        voucher = request.data.get("voucher", "")
+        remark = request.data.get("remark", "")
+        mode = request.data.get("mode")
+        mode_label = {"full": "全额核销", "partial": "部分核销"}.get(mode, "核销")
+
+        # 押金退款单：单号 TK- 前缀
+        rf = DepositRefund.objects.select_for_update().filter(refund_no=settle_no).first()
+        if rf:
+            if rf.amount <= 0 or rf.status == "已核销":
+                raise Illegal("退款单已结清或金额无效，不可再核销")
+            amt, _ = _validate_write_off(request.data.get("amount"), rf.paid, rf.amount, mode)
+            before = _record_refund_payment(rf, amt, paid_date, voucher, remark, request.user.name)
+            audit(request, "修改", "deposit_refund", rf.refund_no, before_after={"paid": [before, n(rf.paid)]},
+                  note=f"退款{mode_label} {n(amt)}；{remark}"[:500])
+            return Response(_refund_payable_item(rf))
+
+        # 佣金计提单
         cm = Commission.objects.select_for_update().filter(settle_no=settle_no).first()
         if not cm:
             raise ApiError("NOT_FOUND", "应付单不存在", 404)
@@ -1374,28 +1530,10 @@ class PayableWriteOffView(APIView):
             raise Invalid("冲回单不可核销")
         if cm.status not in ("待结算", "部分"):
             raise Illegal("计提单须先人工确认，且未结清 / 未作废才可核销")
-        try:
-            amt = q2(request.data.get("amount"))
-        except Exception:
-            raise Invalid("amount 须为数字")
-        if amt <= 0 or cm.paid + amt > cm.amount:
-            raise Invalid("核销金额须大于 0 且不得超过未付余额", [{"field": "amount", "reason": "超额阻断"}])
-        # 全额 / 部分核销模式：全额须覆盖未核销余额，部分须小于未核销余额
-        mode = request.data.get("mode")
-        if mode is not None:
-            if mode not in ("full", "partial"):
-                raise Invalid("mode 须为 full 或 partial", [{"field": "mode", "reason": "非法模式"}])
-            remaining = q2(cm.amount - cm.paid)
-            if mode == "full" and amt != remaining:
-                raise Invalid(f"全额核销金额须等于未核销余额（{n(remaining)}）", [{"field": "amount", "reason": "全额须覆盖余额"}])
-            if mode == "partial" and amt >= remaining:
-                raise Invalid(f"部分核销金额须小于未核销余额（{n(remaining)}）", [{"field": "amount", "reason": "部分须小于余额"}])
-        paid_date = _date(request.data.get("paid_date"), "paid_date") or timezone.localdate()
-        before = _record_commission_payment(cm, amt, paid_date, request.data.get("voucher", ""),
-                                            request.data.get("remark", ""), request.user.name)
-        mode_label = {"full": "全额核销", "partial": "部分核销"}.get(mode, "核销")
+        amt, _ = _validate_write_off(request.data.get("amount"), cm.paid, cm.amount, mode)
+        before = _record_commission_payment(cm, amt, paid_date, voucher, remark, request.user.name)
         audit(request, "修改", "payable", cm.settle_no, before_after={"paid": [before, n(cm.paid)]},
-              note=f"应付{mode_label} {n(amt)}；{request.data.get('remark', '')}"[:500])
+              note=f"应付{mode_label} {n(amt)}；{remark}"[:500])
         return Response(_payable_item(cm))
 
 
@@ -1409,6 +1547,32 @@ class PayablePaymentReverseView(APIView):
         reason = str(request.data.get("reason") or "").strip()
         if not reason:
             raise Invalid("红冲须填写原因", [{"field": "reason", "reason": "必填"}])
+        is_refund = request.data.get("type") == "refund" or request.query_params.get("type") == "refund"
+
+        if is_refund:
+            orig = DepositRefundPayment.objects.select_for_update().filter(pk=pk).first()
+            if not orig:
+                raise ApiError("NOT_FOUND", "退款流水不存在", 404)
+            if orig.reverses_id is not None or DepositRefundPayment.objects.filter(reverses=orig).exists():
+                raise Conflict("该笔核销已红冲或本身为红冲记录", 409)
+            rf = DepositRefund.objects.select_for_update().get(pk=orig.refund_id)
+            before = n(rf.paid)
+            rf.paid = q2(rf.paid - orig.amount)
+            if rf.paid < 0:
+                raise Conflict("红冲后已核销为负，请先核对台账", 409)
+            rf.status = "待核销" if rf.paid == 0 else "部分核销"
+            left = DepositRefundPayment.objects.filter(refund=rf, amount__gt=0, reversal__isnull=True) \
+                .exclude(pk=orig.pk).order_by("-paid_date").first()
+            rf.settle_date = left.paid_date if left else None
+            rf.save(update_fields=["paid", "status", "settle_date"])
+            neg = DepositRefundPayment.objects.create(refund=rf, amount=-orig.amount, paid_date=timezone.localdate(),
+                                                      voucher_no=orig.voucher_no,
+                                                      remark=f"红冲 #{orig.pk}：{reason}"[:300],
+                                                      operator=request.user.name, reverses=orig)
+            audit(request, "修改", "deposit_refund", rf.refund_no, before_after={"paid": [before, n(rf.paid)]},
+                  note=f"红冲退款核销 #{orig.pk}：{reason}"[:500])
+            return Response({"id": neg.id, "reversed_amount": n(orig.amount), **_refund_payable_item(rf)}, status=201)
+
         orig = CommissionPayment.objects.select_for_update().filter(pk=pk).first()
         if not orig:
             raise ApiError("NOT_FOUND", "核销流水不存在", 404)
@@ -1434,10 +1598,87 @@ class PayablePaymentReverseView(APIView):
 
 
 # ───────────────────────── 退租 ─────────────────────────
+def _json_safe(res):
+    """结算结果转 JSON 安全字典：Decimal→字符串，其余原样。"""
+    return {k: (str(v) if isinstance(v, Decimal) else v) for k, v in res.items()}
+
+
+def _deposit_final_settle(e, deduct_total):
+    """押金结算落账：押金 − 各项扣款 − 本次押金扣项 → 最终余额。
+
+    复用费用测算保存的 settlement.calc；若未测算则按合同欠费 + 提前退租违约金现场计算。
+    返回完整结算结果（含 final_balance）。
+    """
+    c = e.contract
+    calc = (e.settlement or {}).get("calc") or {}
+    if calc:
+        unpaid = D(str(calc.get("arrears", 0) or 0))
+        penalty = D(str(calc.get("penalty", 0) or 0))
+        clawback = D(str(calc.get("concession_clawback", 0) or 0))
+        occ = D(str(calc.get("occupation_fee", 0) or 0))
+        utilities = D(str(calc.get("utilities", 0) or 0))
+    else:
+        unpaid = sum((r.amount - r.received for r in c.receivables.filter(void=False, due_date__lte=timezone.localdate())), D(0))
+        penalty = c.monthly_rent * 3 if e.reason == "early" else D(0)
+        clawback = D(str((e.settlement or {}).get("concession_clawback", 0) or 0))
+        occ = utilities = D(0)
+    res = se.settle(deposit=c.deposit_amount, arrears=unpaid, penalty=penalty, clawback=clawback,
+                    occupation_fee=occ, utilities=utilities, acceptance_date=e.acceptance_date)
+    final = q2(D(str(res["balance"])) - q2(deduct_total))
+    res = {**res, "deposit_deduct": q2(deduct_total), "final_balance": final,
+           "direction": "应退" if final > 0 else ("应补缴" if final < 0 else "两清")}
+    return res
+
+
+def _ensure_refund_bill(e, res, operator):
+    """按最终结算落实单据（幂等，一退租单最多一次）：
+    - 应退（final_balance>0）→ 押金退款单，进应付台账；
+    - 应补缴（final_balance<0）→ 应收补缴账单，进应收台账。
+    """
+    c = e.contract
+    final = D(str(res["final_balance"]))
+    created = {"refund_no": None, "supplement_bill_no": None}
+    existing_refund = DepositRefund.objects.filter(exit=e).first()
+    if existing_refund:
+        created["refund_no"] = existing_refund.refund_no  # 幂等：回填已有单号
+    if e.supplement_bill_no:
+        created["supplement_bill_no"] = e.supplement_bill_no  # 幂等：回填已有补缴单号
+    if final > 0 and not existing_refund:
+        rf = DepositRefund.objects.create(
+            refund_no=next_refund_no(), payable_no=next_payable_no(), exit=e, contract=c,
+            tenant_name=c.tenant.name, amount=final, apply_date=e.acceptance_date,
+            refund_due_date=_date(res.get("refund_due_date"), "refund_due_date"), calc=_json_safe(res))
+        created["refund_no"] = rf.refund_no
+        audit(None, "新建", "deposit_refund", rf.refund_no,
+              note=f"押金结算自动生成退款单，应退 {n(final)}（来源退租单 {e.no}）", actor=operator)
+    elif final < 0 and not e.supplement_bill_no:
+        amt = -final
+        due = e.acceptance_date or timezone.localdate()
+        ym = due.strftime("%Y%m")
+        n_no = 1
+        while Receivable.objects.filter(bill_no=f"BL-{ym}-S{c.id:03d}{n_no:02d}").exists():
+            n_no += 1
+        bill_no = f"BL-{ym}-S{c.id:03d}{n_no:02d}"
+        Receivable.objects.create(
+            bill_no=bill_no, contract=c, seq=999, period_from=due, period_to=due, due_date=due,
+            cat="押金", amount=amt, tax_point=c.tax_point, account_tail=c.account_tail,
+            entity_name=c.entity_name, entity_credit_code=c.entity.credit_code if c.entity_id else "")
+        e.supplement_bill_no = bill_no
+        e.save(update_fields=["supplement_bill_no"])
+        created["supplement_bill_no"] = bill_no
+        audit(None, "新建", "receivable", bill_no,
+              note=f"押金结算自动生成补缴账单，应补 {n(amt)}（来源退租单 {e.no}）", actor=operator)
+    return created
+
+
 def _exit_item(e):
+    rf = DepositRefund.objects.filter(exit=e).first()
     return {"no": e.no, "contract_id": e.contract.contract_no, "reason": e.reason, "status": e.status, "step": e.step,
             "done": e.done_steps, "prev_lc": e.prev_lc or None, "planned_exit_date": d(e.planned_exit_date),
             "actual_exit_date": d(e.actual_exit_date), "settlement": e.settlement, "legal_stage": e.legal_stage or None,
+            "refund_no": rf.refund_no if rf else None, "refund_amount": n(rf.amount) if rf else None,
+            "refund_status": ("待核销" if rf.paid == 0 else ("已核销" if rf.paid >= rf.amount else "部分核销")) if rf else None,
+            "supplement_bill_no": e.supplement_bill_no or None,
             "closed_at": e.closed_at.isoformat() if e.closed_at else None, "steps": se.EXIT_STEPS}
 
 
@@ -1524,8 +1765,9 @@ class ExitSettlementView(APIView):
     perm_map = {"POST": "exit.manage"}
     read_only_methods = ("POST",)
 
+    @transaction.atomic
     def post(self, request, no):
-        e = Exit.objects.select_related("contract").filter(no=no).first()
+        e = Exit.objects.select_for_update().select_related("contract").filter(no=no).first()
         if not e:
             raise ApiError("NOT_FOUND", "退租单不存在", 404)
         b, c = request.data, e.contract
@@ -1539,6 +1781,13 @@ class ExitSettlementView(APIView):
         res = se.settle(deposit=c.deposit_amount, arrears=unpaid, penalty=penalty, clawback=clawback,
                         occupation_fee=occ, utilities=D(str(b.get("utilities", 0))),
                         acceptance_date=_date(b.get("acceptance_date"), "acceptance_date"))
+        # 结算留痕：完整结果存 settlement.calc（供押金结算落账生成退款/补缴单），
+        # 同时保留违约金/追回供④实际单价在完结时回算。
+        e.settlement = {**(e.settlement or {}), "penalty": str(q2(penalty)),
+                        "concession_clawback": str(q2(clawback)), "calc": _json_safe(res)}
+        if res.get("refund_due_date") and b.get("acceptance_date"):
+            e.actual_exit_date = _date(b.get("acceptance_date"), "acceptance_date")
+        e.save(update_fields=["settlement", "actual_exit_date"])
         return Response({k: (n(v) if isinstance(v, Decimal) else v) for k, v in res.items()})
 
 
@@ -1555,10 +1804,25 @@ class ExitDepositView(APIView):
             raise Invalid("押金扣项须逐项有依据（账单号 / 照片）")
         e.acceptance_date = _date(request.data["acceptance_date"], "acceptance_date")
         e.deposit_settled = True
+        if not e.actual_exit_date:
+            e.actual_exit_date = e.acceptance_date
+        deduct_total = sum((D(str(i.get("amount", 0) or 0)) for i in items), D(0))
+        # 最终结算（押金 − 各项扣款 − 本次扣项），落账生成退款/补缴单（幂等）
+        res = _deposit_final_settle(e, deduct_total)
+        e.settlement = {**(e.settlement or {}), "deposit_deduct": str(q2(deduct_total)), "final": _json_safe(res)}
         e.save()
+        created = _ensure_refund_bill(e, res, request.user.name)
         detail = "；".join(f"{i.get('item', '?')} {i.get('amount', '?')}（依据 {i['basis']}）" for i in items)
-        audit(request, "修改", "exit", e.no, note="押金结算" + (f"，扣项：{detail}" if detail else "，无扣项"))
-        return Response(_exit_item(e))
+        extra = ""
+        if created["refund_no"]:
+            extra = f"；自动生成退款单 {created['refund_no']}（应退 {n(res['final_balance'])}）"
+        elif created["supplement_bill_no"]:
+            extra = f"；自动生成补缴账单 {created['supplement_bill_no']}（应补 {n(-res['final_balance'])}）"
+        audit(request, "修改", "exit", e.no, note="押金结算" + (f"，扣项：{detail}" if detail else "，无扣项") + extra)
+        out = _exit_item(e)
+        out["final_settlement"] = {k: (n(v) if isinstance(v, Decimal) else v) for k, v in res.items()}
+        out.update(created)
+        return Response(out)
 
 
 class ExitCloseView(APIView):
@@ -1576,7 +1840,10 @@ class ExitCloseView(APIView):
         except sm.IllegalTransition as ex:
             raise Illegal(str(ex))
         c.lc, c.vacate_date = "terminated", timezone.localdate()
-        c.save(update_fields=["lc", "vacate_date"])
+        if not e.actual_exit_date:
+            e.actual_exit_date = e.acceptance_date or c.vacate_date
+        settle_actual_unit_price(c, e, save=False)  # ④ 实际单价：实收−佣金+违约金−扣款 /（合同面积×实际占用天数）
+        c.save(update_fields=["lc", "vacate_date", "unit_price_actual"])
         for cu in c.units.select_related("unit"):  # 完结确认后才释放房间（闸门三）
             cu.unit.unit_status = "空置"
             cu.unit.save(update_fields=["unit_status"])

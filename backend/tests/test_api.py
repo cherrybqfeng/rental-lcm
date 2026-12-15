@@ -4,7 +4,7 @@ import pytest
 from rest_framework.test import APIClient
 
 from apps.accounts.models import User
-from apps.accounts.rbac import MATRIX, ROLES
+from apps.accounts.rbac import MATRIX, ROLES, level_for
 from apps.core.models import AuditLog
 from apps.lcm.models import Contract, Receivable, Unit
 
@@ -50,12 +50,17 @@ def test_healthz_is_public(client):
 
 # ── RBAC ──
 def test_matrix_perms_and_5_roles():
-    # 27 项 = 原 22 项 + 中介管理 4 项 + 基础数据 1 项
-    assert len(MATRIX) == 27 and len(ROLES) == 5
+    # 29 项 = 原 27 项（22 + 中介管理 4 + 基础数据 1）+ 佣金查看 / 金额异议反馈 2 项
+    assert len(MATRIX) == 29 and len(ROLES) == 5
     assert all(len(v[1]) == 5 for v in MATRIX.values())
     for code in ("unit.view", "unit.add", "unit.edit", "unit.delete", "unit.split", "unit.merge", "unit.manage",
-                 "agent.add", "agent.edit", "agent.delete", "agent.status", "master.manage"):
+                 "agent.add", "agent.edit", "agent.delete", "agent.status", "master.manage",
+                 "commission.view", "commission.feedback"):
         assert code in MATRIX, f"缺少权限项 {code}"
+    # 招商：佣金只读 + 反馈，但不可计提 / 确认 / 更正（receivable.manage = none）
+    assert level_for("招商", "commission.view") == "read"
+    assert level_for("招商", "commission.feedback") == "full"
+    assert level_for("招商", "receivable.manage") == "none"
 
 
 def test_zhaoshang_cannot_touch_finance_403_and_audited(client_for):
@@ -312,6 +317,9 @@ def test_commission_one_per_fee_and_reverse(client_for, seed_units):
     assert r.status_code == 201 and r.data["status"] == "待确认"
     assert r.data["months"] == 2  # 取该中介自己的规则，而非全局默认
     sn = r.data["settle_no"]
+    # 应付编号独立于计提单号生成：PY-YYYYMM-XXXX，且两者不同
+    payable_no = Commission.objects.get(settle_no=sn).payable_no
+    assert payable_no and payable_no.startswith("PY-") and payable_no != sn
     amount_before = Commission.objects.get(settle_no=sn).amount
 
     updated = admin.put(f"/api/v1/agents/{ag.agent_id}/fee-rule",
@@ -322,11 +330,19 @@ def test_commission_one_per_fee_and_reverse(client_for, seed_units):
                      {"fee_rule": {"months": -1}}, format="json").status_code == 422
     assert admin.post("/api/v1/commissions", {"contract_id": no, "fee_type": "中介费"}, format="json").status_code == 409  # 一单一费
     assert admin.post(f"/api/v1/commissions/{sn}/settle", {"amount": 1}, format="json").status_code == 409  # 须先确认
+    assert admin.post(f"/api/v1/commissions/{sn}/revoke").status_code == 409  # 待确认无确认可撤销
     assert admin.post(f"/api/v1/commissions/{sn}/confirm").status_code == 200
+    assert admin.post(f"/api/v1/commissions/{sn}/confirm").status_code == 409  # 仅待确认可确认
+    # 撤销确认：待结算 → 待确认，再确认恢复待结算（未核销前可反复）
+    assert admin.post(f"/api/v1/commissions/{sn}/revoke").status_code == 200
+    assert Commission.objects.get(settle_no=sn).status == "待确认"
+    assert admin.post(f"/api/v1/commissions/{sn}/confirm").status_code == 200
+    assert Commission.objects.get(settle_no=sn).status == "待结算"
 
     # 佣金确认后进入应付台账，核销在台账完成；未确认不可核销
     ledger = admin.get("/api/v1/payables").data
     row = next(x for x in ledger["items"] if x["settle_no"] == sn)
+    assert row["payable_no"] == payable_no  # 应付台账输出独立应付编号
     assert row["payable_status"] == "待核销" and row["outstanding"] == amount_before
     assert ledger["totals"]["outstanding"] >= amount_before
     assert admin.post(f"/api/v1/payables/{sn}/write-off", {"amount": amount_before + 1}, format="json").status_code == 422
@@ -338,6 +354,7 @@ def test_commission_one_per_fee_and_reverse(client_for, seed_units):
     part = admin.post(f"/api/v1/payables/{sn}/write-off",
                       {"amount": 1, "mode": "partial", "paid_date": "2026-12-13", "voucher": "PAY-1"}, format="json")
     assert part.status_code == 200 and part.data["payable_status"] == "部分核销" and part.data["paid"] == 1
+    assert admin.post(f"/api/v1/commissions/{sn}/revoke").status_code == 409  # 应付已核销，不可撤销
     assert admin.post(f"/api/v1/payables/{sn}/write-off", {"amount": amount_before}, format="json").status_code == 422
     full = admin.post(f"/api/v1/payables/{sn}/write-off",
                       {"amount": amount_before - 1, "mode": "full"}, format="json")
@@ -393,6 +410,61 @@ def test_commission_requires_source_agent_link(client_for, seed_units):
     rows = admin.get("/api/v1/contracts?page_size=200").data["items"]
     assert next(x for x in rows if x["contract_no"] == no2)["commission_eligible"] is False
     assert admin.post("/api/v1/commissions", {"contract_id": no2, "fee_type": "中介费"}, format="json").status_code == 422
+
+
+def test_commission_amount_dispute_feedback_and_amend(client_for, seed_units):
+    """纠错闭环：招商只读 + 反馈金额错误 → 财务更正金额 → 再确认；状态始终「待确认」不变。"""
+    from apps.lcm.models import Agent, Commission
+    from apps.core.models import AuditLog
+
+    admin = client_for("系统管理员", "adm_audit")
+    units, t = seed_units
+    ag = Agent.objects.create(agent_id="A-2026-03", agent="纠错代理", fee_months="1.00", fee_renew_pct="50", fee_gap_days=90)
+    t.source_channel, t.source_agent = "中介", ag
+    t.save(update_fields=["source_channel", "source_agent"])
+    no = admin.post("/api/v1/contracts", {**contract_payload(t, units), "agent_id": ag.agent_id}, format="json").data["contract_no"]
+    sn = admin.post("/api/v1/commissions", {"contract_id": no, "fee_type": "中介费"}, format="json").data["settle_no"]
+    orig = float(Commission.objects.get(settle_no=sn).amount)
+
+    # 招商：无计提/确认/更正权限，但可查看佣金列表并反馈金额错误
+    zs = client_for("招商", "zs_fb")
+    assert zs.get("/api/v1/commissions").status_code == 200
+    assert zs.post("/api/v1/commissions", {"contract_id": no, "fee_type": "中介费"}, format="json").status_code == 403
+    assert zs.post(f"/api/v1/commissions/{sn}/confirm").status_code == 403
+    assert zs.post(f"/api/v1/commissions/{sn}/amend", {"amount": 1, "reason": "x"}, format="json").status_code == 403
+    assert zs.post(f"/api/v1/commissions/{sn}/feedback", {}, format="json").status_code == 422  # 原因为空
+    fb = zs.post(f"/api/v1/commissions/{sn}/feedback", {"reason": "中介费率应为 0.8 个月"}, format="json")
+    assert fb.status_code == 200 and fb.data["dispute_reason"] == "中介费率应为 0.8 个月"
+    assert fb.data["dispute_by"] == "zs_fb" and fb.data["amount_original"] == orig
+    cm = Commission.objects.get(settle_no=sn)
+    assert cm.status == "待确认" and cm.dispute_at is not None  # 状态不变
+    assert cm.amount == orig  # 反馈不改金额
+
+    # 财务：无反馈不可直接更正；有反馈后更正金额，记录原因 + 操作人 + 前后值，状态仍不变
+    cw = client_for("财务", "cw_amend")
+    sn2 = admin.post("/api/v1/commissions", {"contract_id": no, "fee_type": "招商服务费"}, format="json").data["settle_no"]
+    assert cw.post(f"/api/v1/commissions/{sn2}/amend", {"amount": 1, "reason": "x"}, format="json").status_code == 409
+    amt = round(orig / 2, 2)
+    bad = cw.post(f"/api/v1/commissions/{sn}/amend", {"amount": 0, "reason": "x"}, format="json")
+    assert bad.status_code == 422
+    assert cw.post(f"/api/v1/commissions/{sn}/amend", {"amount": amt}, format="json").status_code == 422  # 缺原因
+    ok = cw.post(f"/api/v1/commissions/{sn}/amend", {"amount": amt, "reason": "按补充协议更正"}, format="json")
+    assert ok.status_code == 200 and ok.data["amount"] == amt and ok.data["amount_original"] == orig
+    assert ok.data["amend_reason"] == "按补充协议更正" and ok.data["amend_by"] == "cw_amend"
+    cm = Commission.objects.get(settle_no=sn)
+    assert cm.status == "待确认"  # 不新增状态
+    assert float(cm.amount) == amt and float(cm.amount_original) == orig
+    assert AuditLog.objects.filter(ref_type="commission", ref_id=sn, note="amend",
+                                   before_after__amount_new=str(amt)).exists() or \
+           AuditLog.objects.filter(ref_type="commission", ref_id=sn, note="amend").exists()
+
+    # 更正后仍确认 → 待结算；已核销后不可再反馈/更正
+    assert cw.post(f"/api/v1/commissions/{sn}/confirm").status_code == 200
+    assert cw.post(f"/api/v1/commissions/{sn}/feedback", {"reason": "再改"}, format="json").status_code == 409
+    assert cw.post(f"/api/v1/commissions/{sn}/amend", {"amount": 1, "reason": "再改"}, format="json").status_code == 409
+    assert admin.post(f"/api/v1/payables/{sn}/write-off", {"amount": amt}, format="json").status_code == 200
+    assert admin.post(f"/api/v1/commissions/{sn}/feedback", {"reason": "核销后"}, format="json").status_code == 409
+    assert admin.post(f"/api/v1/commissions/{sn}/amend", {"amount": 1, "reason": "核销后"}, format="json").status_code == 409
 
 
 # ── 审计 ──
@@ -469,6 +541,7 @@ def test_contract_quote_matches_standalone_calc(client_for, seed_units):
     p["rent_concessions"] = [{"kind": "免租", "months": 2}]
     created = admin.post("/api/v1/contracts", p, format="json").data
     q = admin.post("/api/v1/quotes/calc", {"area": 168, "list_price": created["price_day"], "rent_start": p["rent_start"],
+                                          "effective_date": p.get("effective_date") or p["rent_start"],
                                           "end_date": p["end_date"], "escalation": p["escalation_rate"],
                                           "free_start": p["free_start"], "free_end": p["free_end"],
                                           "concessions": [{"kind": "免租", "months": 2}]}, format="json").data
@@ -800,3 +873,71 @@ def test_free_modes_dict_and_plan_wiring(client_for, seed_units):
     prop_bills = [x for x in plan.data["items"] if x["cat"] == "物业费"]
     assert any(x["amount"] == 0 for x in rent_bills)  # 后段不付：末期置零
     assert all(x["amount"] > 0 for x in prop_bills)   # 平摊：物业费各期均 > 0
+
+
+# ── 押金退还资金闭环 ──
+def test_deposit_refund_generates_payable_and_write_off(client_for, seed_units):
+    """应退：押金结算自动生成退款单 → 进应付台账 → 核销 → 幂等 → 不影响佣金单价。"""
+    admin = client_for("系统管理员", "admrf")
+    units, t = seed_units
+    no = make_leasing(admin, t, units)
+    admin.post(f"/api/v1/contracts/{no}/transitions", {"to": "expired"}, format="json")
+    eno = admin.post("/api/v1/exits", {"contract_id": no, "reason": "expiry", "planned_exit_date": "2026-12-31"}, format="json").data["no"]
+    c = Contract.objects.get(contract_no=no)
+    deposit = float(c.deposit_amount)
+    # 押金结算：无扣项、无欠费 → 应退 = 押金
+    r = admin.post(f"/api/v1/exits/{eno}/deposit-settlement",
+                   {"acceptance_date": "2026-12-31", "deduct_items": []}, format="json")
+    assert r.status_code == 200
+    rf_no = r.data["refund_no"]
+    assert rf_no and rf_no.startswith("TK-") and r.data["refund_amount"] == deposit
+    assert r.data["final_settlement"]["direction"] == "应退"
+    from apps.lcm.models import DepositRefund, CommissionPayment
+    rf = DepositRefund.objects.get(refund_no=rf_no)
+    assert rf.payable_no and rf.payable_no.startswith("PY-")
+    assert float(rf.amount) == deposit and rf.paid == 0 and rf.status == "待核销"
+    # 幂等：重复结算不重复生成
+    r2 = admin.post(f"/api/v1/exits/{eno}/deposit-settlement",
+                    {"acceptance_date": "2026-12-31", "deduct_items": []}, format="json")
+    assert r2.status_code == 200 and DepositRefund.objects.filter(exit_id=rf.exit_id).count() == 1
+    # 应付台账含该退款单，带 type 标记
+    ledger = admin.get("/api/v1/payables").data["items"]
+    row = next(x for x in ledger if x["settle_no"] == rf_no)
+    assert row["type"] == "押金退还" and row["refund"] is True and row["payable_status"] == "待核销"
+    # 核销（部分）
+    wo = admin.post(f"/api/v1/payables/{rf_no}/write-off",
+                    {"amount": 100, "paid_date": "2027-01-05", "voucher": "HK-1"}, format="json")
+    assert wo.status_code == 200 and wo.data["payable_status"] == "部分核销"
+    rf.refresh_from_db()
+    assert float(rf.paid) == 100 and rf.payments.count() == 1
+    # 超额核销被拒
+    assert admin.post(f"/api/v1/payables/{rf_no}/write-off",
+                      {"amount": deposit}, format="json").status_code == 422
+    # 退款单不进佣金表，不影响③成本单价
+    assert not CommissionPayment.objects.filter(commission__contract=c).exists()
+
+
+def test_deposit_supplement_generates_receivable(client_for, seed_units):
+    """应补缴：押金不足抵扣扣项 → 自动生成应收补缴账单。"""
+    admin = client_for("系统管理员", "admsup")
+    units, t = seed_units
+    no = make_leasing(admin, t, units)
+    admin.post(f"/api/v1/contracts/{no}/transitions", {"to": "expired"}, format="json")
+    eno = admin.post("/api/v1/exits", {"contract_id": no, "reason": "expiry", "planned_exit_date": "2026-12-31"}, format="json").data["no"]
+    c = Contract.objects.get(contract_no=no)
+    deposit = float(c.deposit_amount)
+    # 扣项超过押金 → 应补缴
+    deduct = deposit + 500
+    r = admin.post(f"/api/v1/exits/{eno}/deposit-settlement",
+                   {"acceptance_date": "2026-12-31",
+                    "deduct_items": [{"item": "损坏赔偿", "amount": deduct, "basis": "照片001"}]}, format="json")
+    assert r.status_code == 200
+    assert r.data["final_settlement"]["direction"] == "应补缴"
+    assert r.data["supplement_bill_no"] and r.data["supplement_bill_no"].startswith("BL-")
+    s = Receivable.objects.get(bill_no=r.data["supplement_bill_no"])
+    assert s.cat == "押金" and float(s.amount) == 500
+    # 幂等
+    r2 = admin.post(f"/api/v1/exits/{eno}/deposit-settlement",
+                    {"acceptance_date": "2026-12-31",
+                     "deduct_items": [{"item": "损坏赔偿", "amount": deduct, "basis": "照片001"}]}, format="json")
+    assert r2.status_code == 200 and r2.data["supplement_bill_no"] == r.data["supplement_bill_no"]
